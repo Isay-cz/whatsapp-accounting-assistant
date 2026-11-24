@@ -39,9 +39,18 @@ class TicketSystemClient:
         priority: str,
         created_by: str,
         client_id: str | None,
+        idempotency_key: str | None = None,
     ) -> CreatedTicket:
         """El departamento no se manda: lo deriva el sistema de tickets a
-        partir de `created_by` (ver CLAUDE.md, decisión #8)."""
+        partir de `created_by` (ver CLAUDE.md, decisión #8).
+
+        `idempotency_key` viaja como cabecera `Idempotency-Key` (decisión #23):
+        con la misma llave el sistema de tickets no crea un segundo ticket y
+        responde `200` con el que ya existe, en vez de `201`. Los dos son
+        éxito. Un servidor que no conoce la cabecera la ignora."""
+        headers = dict(self._headers)
+        if idempotency_key is not None:
+            headers["Idempotency-Key"] = idempotency_key
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.post(
                 f"{self._base_url}/internal/tickets",
@@ -52,9 +61,15 @@ class TicketSystemClient:
                     "created_by": created_by,
                     "client_id": client_id,
                 },
-                headers=self._headers,
+                headers=headers,
             )
             response.raise_for_status()
+            if response.status_code not in (200, 201):
+                raise httpx.HTTPStatusError(
+                    f"Respuesta inesperada {response.status_code} de POST /internal/tickets",
+                    request=response.request,
+                    response=response,
+                )
             return CreatedTicket(**response.json())
 
     async def list_workers(self) -> list[WorkerSync]:

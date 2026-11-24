@@ -41,7 +41,7 @@ cd api && pytest
 1. Pegar el resultado real de `pytest` en el resumen.
 2. Marcar la orden en la tabla de abajo, en el mismo commit.
 3. Una decisión nueva va al final de la lista numerada de `CLAUDE.md` (la
-   siguiente libre es la #23; la #22 es el canal de alertas, B10).
+   siguiente libre es la #24; la #23 es la idempotencia, B5).
 4. Commits pequeños, en español, con el estilo del repo (`fix: …`, `feat: …`,
    `ci: …`).
 
@@ -65,7 +65,7 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | B2 | Títulos de botones y listas dentro del límite de WhatsApp | 🟢 | — | **Hecha (2026-11-16)**; falta la prueba con el teléfono |
 | B3 | CI con pruebas, `:latest` solo por tag, imagen sin `--reload` | 🟡 | — | **Hecha (2026-11-16)**; falta verla correr en GitHub y empujar el primer tag |
 | B4 | Defaults de configuración: versión de Graph API, `DEBUG`, Redis con usuario | 🟢 | pareja: O4 de cgho-ops | **Hecha (2026-11-16)** |
-| B5 | Llave de idempotencia y candado al crear el ticket | 🟡 | pareja: O3 de cgho-ops | Pendiente |
+| B5 | Llave de idempotencia y candado al crear el ticket | 🟡 | pareja: O3 de cgho-ops | Hecha (2026-11-24) |
 | B6 | Validar las respuestas interactivas contra el paso | 🟢 | — | **Hecha (2026-11-16)** |
 | B7 | Deduplicación atómica y mensajes que no se pierden en un reinicio | 🟡 | — | Pendiente |
 | B8 | Ventana de reintento tras un fallo; una sesión no pisa a otra | 🟡 | B5 | Pendiente |
@@ -83,8 +83,8 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 Orden sugerido: B1, B2, B4, B6, B9, B10 (rápidas) → B3 → B5 → B7 → B8 →
 M1…M5 → B12, B13.
 
-**Estado al 2026-11-16.** Hechas las rápidas y B3; sigue B5 (con la O3 de
-cgho-ops). Lo que cada orden hecha dejó para verificar con el servidor o el
+**Estado al 2026-11-24.** Hechas las rápidas, B3 y B5 (con la O3 de
+cgho-ops, también hecha); sigue B7. Lo que cada orden hecha dejó para verificar con el servidor o el
 teléfono está en su apartado («Verificación humana»), y junto:
 
 1. Revisar el `.env` del servidor contra `.env.example` **antes** de desplegar:
@@ -269,6 +269,26 @@ reintento crea otro).
 
 **Compatibilidad.** Un servidor que todavía no entiende la cabecera la ignora:
 esta orden se puede desplegar antes o después de su pareja.
+
+**Al ejecutarla (2026-11-24).** Decisión #23. Dos precisiones, decididas con
+el dueño al ejecutarla. **Ya con el candado, `_finish` vuelve a leer la
+sesión** y sale si ya no existe, cambió de paso o es de otro bloque: el toque
+que toma el candado justo cuando el primero lo suelta trae el estado de antes, y
+sin la relectura repetía «Ticket #N creado» y su renglón en la bitácora (la
+llave ya evitaba el segundo ticket). El cuerpo de `_finish` pasó a
+`_create_ticket`. Y del otro lado, **una llave que ya usó otro `created_by` es
+`422`** (decisión #70 de cgho-ops): para el bot es una falla más, con su aviso y
+sus botones. `create_ticket` acepta explícitamente `200` y `201`; cualquier otro
+2xx se trata como falla. Pruebas nuevas en `test_conversation_flow.py` (llave por
+bloque, dos toques a la vez, el toque tardío, vencimiento y toque a la vez,
+reintento con la misma llave, sesión vieja sin llave) y
+`tests/test_ticket_system_client.py` (`200` y `201`, la cabecera, sin llave sin
+cabecera, `422` es falla). La aserción del camino feliz que nombra los
+argumentos de `create_ticket` ganó `idempotency_key=ANY`.
+
+**Verificación humana (pendiente).** Con el teléfono: dos toques rápidos a la
+misma prioridad → un ticket y una confirmación. Con el servidor ya en la 0026 de
+cgho-ops: `tickets.source_ref` lleno en lo que crea el bot.
 
 ### B6 — Validar las respuestas interactivas 🟢
 

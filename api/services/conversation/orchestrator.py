@@ -1,4 +1,5 @@
 import logging
+import uuid
 from typing import Any, Awaitable, Callable
 
 from redis.asyncio import Redis
@@ -13,6 +14,7 @@ from models.schemas import (
     TicketCreationLog,
 )
 from services.buffer import message_buffer, session
+from services.buffer.keys import finish_lock_key
 from services.llm.base import LLMExtractor
 from services.meta import LIST_ROW_DESCRIPTION_MAX, LIST_ROW_TITLE_MAX, MetaClient, truncate
 from services.ticket_system import TicketSystemClient
@@ -40,6 +42,10 @@ NO_CLIENT_OPTION_TITLE = "Sin cliente"
 # Tope de coincidencias: 9 + "Sin cliente" = los 10 que permite la lista
 # interactiva de WhatsApp.
 MAX_CLIENT_MATCHES = 9
+
+# Candado de `_finish` (decisión #23). Cubre de sobra el POST de 10 s y los
+# mensajes a Meta; si un proceso muere con él puesto, se suelta solo.
+FINISH_LOCK_SECONDS = 30
 
 ASK_PRIORITY_TEXT = "¿Qué prioridad tiene?"
 CREATION_FAILED_TEXT = (
@@ -178,6 +184,11 @@ class ConversationFlow:
             "wamids": [m.wamid for m in messages if m.wamid],
             "worker_id": str(worker.id),
             "external_user_id": str(worker.external_user_id) if worker.external_user_id else None,
+            # Llave de idempotencia del bloque (decisión #23): se manda como
+            # `Idempotency-Key` y se repite en cada reintento, así que un
+            # ticket que sí se creó aunque el bot dejara de esperar no se
+            # crea dos veces.
+            "attempt_id": str(uuid.uuid4()),
         }
         await session.start_session(
             self._redis, phone, state, self._settings.client_response_timeout_seconds
@@ -258,6 +269,39 @@ class ConversationFlow:
     # -- Creación del ticket -------------------------------------------------
 
     async def _finish(self, phone: str, state: dict[str, Any], priority: str) -> None:
+        """Crea el ticket de la sesión una sola vez (decisión #23).
+
+        Un doble toque, o el toque que coincide con el vencimiento de la
+        prioridad, llega aquí dos veces a la vez: el candado deja pasar a uno y
+        el otro sale sin hacer nada. Ya con el candado se vuelve a leer la
+        sesión, porque quien llega justo después de que el primero terminó trae
+        el estado de antes: si la sesión ya no existe, cambió de paso o es de
+        otro bloque, ese ticket ya se resolvió.
+        """
+        lock = finish_lock_key(phone)
+        if not await self._redis.set(lock, "1", nx=True, ex=FINISH_LOCK_SECONDS):
+            logger.info("Creación de ticket ya en curso para %s; se ignora", phone)
+            return
+        try:
+            current = await session.get_session(self._redis, phone)
+            if (
+                current is None
+                or current.get("step") != STEP_AWAITING_PRIORITY
+                or current.get("attempt_id") != state.get("attempt_id")
+            ):
+                logger.info("La sesión de %s ya se resolvió; no se crea otro ticket", phone)
+                return
+            if not current.get("attempt_id"):
+                # Sesión escrita por una versión anterior del bot: la llave se
+                # genera aquí y se guarda antes de llamar, para que un
+                # reintento la repita.
+                current = {**current, "attempt_id": str(uuid.uuid4())}
+                await session.update_session(self._redis, phone, current)
+            await self._create_ticket(phone, current, priority)
+        finally:
+            await self._redis.delete(lock)
+
+    async def _create_ticket(self, phone: str, state: dict[str, Any], priority: str) -> None:
         entities = self._entities_from(state)
         created_by = state.get("external_user_id")
 
@@ -292,6 +336,7 @@ class ConversationFlow:
                 priority=priority,
                 created_by=created_by,
                 client_id=state.get("client_id"),
+                idempotency_key=state["attempt_id"],
             )
         except Exception as exc:
             logger.exception("Falló POST /internal/tickets para %s", phone)

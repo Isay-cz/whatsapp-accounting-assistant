@@ -21,6 +21,10 @@ def session_lock_key(phone: str, step: str) -> str:
     return f"{KEY_PREFIX}locks:session:{phone}:{step}"
 
 
+def finish_lock_key(phone: str) -> str:
+    return f"{KEY_PREFIX}locks:finish:{phone}"
+
+
 def phone_from_buffer_key(key: str) -> str:
     return key.removeprefix(f"{KEY_PREFIX}buffer:")
 

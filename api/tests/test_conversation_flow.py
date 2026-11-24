@@ -105,6 +105,8 @@ async def test_full_happy_path_single_client_match(redis_client):
         priority="alta",
         created_by="11111111-1111-1111-1111-111111111111",
         client_id="cliente-1",
+        # La llave del bloque (decisión #23); su valor lo cubren las pruebas de B5.
+        idempotency_key=ANY,
     )
     meta.send_text.assert_awaited_with("16315551181", "Ticket #482 creado")
 
@@ -527,3 +529,139 @@ async def test_las_entidades_se_anteponen_a_la_descripcion(redis_client):
     # Y la bitácora guarda las entidades, que es lo único de la descripción
     # que no se puede reconstruir desde `raw_messages`.
     assert recorder.call_args.args[0].entities.monto == "$12,500"
+
+
+# -- Un bloque, un ticket (decisión #23, orden B5) ---------------------------
+
+
+async def _at_priority(flow, phone: str) -> dict:
+    """Lleva un bloque hasta la pregunta de prioridad y devuelve la sesión."""
+    await flow.on_buffer_close(phone, block("mensaje"))
+    await flow.handle_incoming_message(phone, "Cliente Fantasma")  # sin coincidencias
+    state = await session_module.get_session(flow._redis, phone)
+    assert state["step"] == "awaiting_priority"
+    return state
+
+
+async def test_cada_bloque_lleva_su_propia_llave(redis_client):
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_flow(redis_client, worker)
+
+    first = await _at_priority(flow, "16315551210")
+    await flow.handle_interactive_reply("16315551210", "alta")
+    second = await _at_priority(flow, "16315551210")
+    await flow.handle_interactive_reply("16315551210", "alta")
+
+    uuid.UUID(first["attempt_id"])  # es un UUID
+    assert first["attempt_id"] != second["attempt_id"]
+    keys = [c.kwargs["idempotency_key"] for c in ticket_system.create_ticket.call_args_list]
+    assert keys == [first["attempt_id"], second["attempt_id"]]
+
+
+async def test_dos_finish_simultaneos_crean_un_solo_ticket(redis_client):
+    """Doble toque al botón de prioridad: los dos toques llegan a la vez."""
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_flow(redis_client, worker)
+
+    async def slow_create(**kwargs):
+        await asyncio.sleep(0.2)
+        return CreatedTicket(id="ticket-123", ticket_number=482)
+
+    ticket_system.create_ticket.side_effect = slow_create
+    await _at_priority(flow, "16315551211")
+
+    await asyncio.gather(
+        flow.handle_interactive_reply("16315551211", "alta"),
+        flow.handle_interactive_reply("16315551211", "alta"),
+    )
+
+    ticket_system.create_ticket.assert_awaited_once()
+    confirmaciones = [
+        c for c in meta.send_text.call_args_list if c.args[1] == "Ticket #482 creado"
+    ]
+    assert len(confirmaciones) == 1
+    assert recorder.await_count == 1
+
+
+async def test_el_toque_que_llega_tarde_no_repite_la_confirmacion(redis_client):
+    """El segundo toque trae el estado de antes y toma el candado cuando el
+    primero ya lo soltó: la sesión ya no existe y no se hace nada."""
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_flow(redis_client, worker)
+    stale = await _at_priority(flow, "16315551212")
+
+    await flow._finish("16315551212", stale, priority="alta")
+    await flow._finish("16315551212", stale, priority="alta")
+
+    ticket_system.create_ticket.assert_awaited_once()
+    assert recorder.await_count == 1
+
+
+async def test_vencimiento_y_toque_a_la_vez_crean_un_solo_ticket(redis_client):
+    """El vencimiento de la prioridad coincide con el toque del trabajador."""
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_flow(redis_client, worker)
+
+    async def slow_create(**kwargs):
+        await asyncio.sleep(0.2)
+        return CreatedTicket(id="ticket-123", ticket_number=482)
+
+    ticket_system.create_ticket.side_effect = slow_create
+    state = await _at_priority(flow, "16315551213")
+
+    await asyncio.gather(
+        flow._on_priority_timeout("16315551213", state),
+        flow.handle_interactive_reply("16315551213", "alta"),
+    )
+
+    ticket_system.create_ticket.assert_awaited_once()
+
+
+async def test_reintento_tras_un_fallo_repite_la_llave(redis_client):
+    """El bot dejó de esperar pero el ticket sí se creó: el reintento manda la
+    misma llave y el sistema de tickets devuelve el que ya existe."""
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_flow(redis_client, worker)
+    ticket_system.create_ticket.side_effect = [
+        RuntimeError("ReadTimeout"),
+        CreatedTicket(id="ticket-999", ticket_number=500),
+    ]
+    state = await _at_priority(flow, "16315551214")
+
+    await flow.handle_interactive_reply("16315551214", "alta")  # falla
+    await flow.handle_interactive_reply("16315551214", "media")  # reintenta
+
+    keys = [c.kwargs["idempotency_key"] for c in ticket_system.create_ticket.call_args_list]
+    assert keys == [state["attempt_id"], state["attempt_id"]]
+    meta.send_text.assert_awaited_with("16315551214", "Ticket #500 creado")
+
+
+async def test_sesion_de_una_version_anterior_recibe_su_llave_y_la_conserva(redis_client):
+    """Una sesión escrita antes de B5 no trae `attempt_id`: se genera al crear
+    y se guarda, para que un reintento la repita."""
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_flow(redis_client, worker)
+    ticket_system.create_ticket.side_effect = [
+        RuntimeError("503 del sistema de tickets"),
+        CreatedTicket(id="ticket-999", ticket_number=501),
+    ]
+    legacy = {
+        "step": "awaiting_priority",
+        "title": "Cliente pide CFDI",
+        "entities": None,
+        "messages": ["mensaje"],
+        "wamids": ["wamid.0"],
+        "worker_id": str(worker.id),
+        "external_user_id": str(worker.external_user_id),
+        "client_id": None,
+    }
+    await session_module.start_session(redis_client, "16315551215", legacy, 60)
+
+    await flow.handle_interactive_reply("16315551215", "alta")  # falla
+    saved = await session_module.get_session(redis_client, "16315551215")
+    await flow.handle_interactive_reply("16315551215", "alta")  # reintenta
+
+    keys = [c.kwargs["idempotency_key"] for c in ticket_system.create_ticket.call_args_list]
+    uuid.UUID(keys[0])
+    assert keys == [saved["attempt_id"], saved["attempt_id"]]
+    meta.send_text.assert_awaited_with("16315551215", "Ticket #501 creado")
