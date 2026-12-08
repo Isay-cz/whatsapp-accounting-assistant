@@ -19,6 +19,7 @@ REQUIRED_SETTINGS = (
 )
 # Valores de relleno que alguien deja "mientras tanto" y se quedan.
 PLACEHOLDER_VALUES = frozenset({"changeme", "placeholder", "xxx"})
+VISION_PROVIDERS = frozenset({"none", "anthropic"})
 
 
 def _is_unset(value: str) -> bool:
@@ -44,6 +45,10 @@ class Settings(BaseSettings):
     buffer_ttl_seconds: int = 45
     client_response_timeout_seconds: int = 60
     priority_response_timeout_seconds: int = 60
+    # Ventana para reintentar con un toque tras un fallo al crear el ticket
+    # (orden B8). Al vencer se avisa y se cierra la sesión, sin reintento
+    # automático (decisión #21).
+    creation_retry_window_seconds: int = 900
 
     # LLM — DeepSeek
     llm_provider: str = "deepseek"
@@ -51,6 +56,14 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-v4-flash"
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_timeout_seconds: float = 15.0
+
+    # Lectura de comprobantes con un modelo de visión (orden M4). Apagada por
+    # default: prenderla manda la imagen a Anthropic, y eso pide la llave con
+    # facturación y el aviso de privacidad (plan de cgho-ops, §2.7).
+    vision_provider: str = "none"  # none | anthropic
+    anthropic_api_key: str = ""
+    vision_model: str = "claude-haiku-5-5"
+    vision_timeout_seconds: float = 30.0
 
     # WhatsApp Cloud API (Meta)
     meta_app_secret: str = ""
@@ -63,6 +76,19 @@ class Settings(BaseSettings):
     # se deja el default: si esto apuntara a otro lado, el bot dejaría de
     # mandar WhatsApp sin que nada fallara visiblemente.
     meta_graph_base_url: str = "https://graph.facebook.com"
+
+    # Archivos que mandan los trabajadores (comprobantes, orden M1). Los hosts a
+    # los que se les manda el token para bajarlos, separados por coma: **el host
+    # real se confirma con un mensaje de prueba** (pendiente, 2026-12-08); el de
+    # inicio es el que usa Meta para los medios de Cloud API.
+    meta_media_allowed_hosts: str = "lookaside.fbsbx.com"
+    # Igual que el tope del sistema de tickets (`FINANCE_ATTACHMENT_MAX_BYTES`).
+    media_max_bytes: int = 10 * 1024 * 1024
+    # Por trabajador y por hora: acota el costo del modelo y el disco del otro lado.
+    media_max_per_hour: int = 20
+    # La tanda de comprobantes (M3): varios archivos seguidos dentro de esta ventana
+    # se preguntan juntos. Más corta que la del texto: reenviar fotos es rápido.
+    media_batch_seconds: int = 15
 
     # Sistema de tickets (CGHO Sistema de Tickets)
     internal_api_token: str = ""
@@ -82,6 +108,12 @@ class Settings(BaseSettings):
     # no vuelque conversaciones al log sin querer. Solo desarrollo.
     sql_echo: bool = False
 
+    @property
+    def media_allowed_hosts(self) -> frozenset[str]:
+        return frozenset(
+            h.strip().lower() for h in self.meta_media_allowed_hosts.split(",") if h.strip()
+        )
+
     @model_validator(mode="after")
     def _require_secrets(self) -> "Settings":
         """Falla el arranque antes que atender con un secreto vacío.
@@ -97,6 +129,17 @@ class Settings(BaseSettings):
                 "Faltan variables obligatorias (vacías o con un valor de relleno): "
                 + ", ".join(missing)
                 + ". El bot no arranca sin ellas; ver .env.example."
+            )
+        if self.vision_provider not in VISION_PROVIDERS:
+            raise ValueError(
+                f"VISION_PROVIDER no reconocido ({self.vision_provider!r}): "
+                + " o ".join(sorted(VISION_PROVIDERS))
+                + "."
+            )
+        if self.vision_provider == "anthropic" and _is_unset(self.anthropic_api_key):
+            raise ValueError(
+                "VISION_PROVIDER=anthropic sin ANTHROPIC_API_KEY. Pon la llave o deja "
+                "VISION_PROVIDER=none; ver .env.example."
             )
         if _is_unset(self.deepseek_api_key):
             # No detiene el arranque: sin llave la extracción degrada al título

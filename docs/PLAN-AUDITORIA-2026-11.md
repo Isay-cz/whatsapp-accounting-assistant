@@ -67,24 +67,26 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | B4 | Defaults de configuración: versión de Graph API, `DEBUG`, Redis con usuario | 🟢 | pareja: O4 de cgho-ops | **Hecha (2026-11-16)** |
 | B5 | Llave de idempotencia y candado al crear el ticket | 🟡 | pareja: O3 de cgho-ops | Hecha (2026-11-24) |
 | B6 | Validar las respuestas interactivas contra el paso | 🟢 | — | **Hecha (2026-11-16)** |
-| B7 | Deduplicación atómica y mensajes que no se pierden en un reinicio | 🟡 | — | Pendiente |
-| B8 | Ventana de reintento tras un fallo; una sesión no pisa a otra | 🟡 | B5 | Pendiente |
+| B7 | Deduplicación atómica y mensajes que no se pierden en un reinicio | 🟡 | — | Hecha (2026-12-08) |
+| B8 | Ventana de reintento tras un fallo; una sesión no pisa a otra | 🟡 | B5 | Hecha (2026-12-08) |
 | B9 | `/health` que revisa Postgres y Redis; healthcheck en el compose | 🟢 | — | **Hecha (2026-11-16)** |
 | B10 | Canal de alertas de Meta (healthchecks.io, aprobado el 2026-11-12) | 🟢 | — | **Hecha (2026-11-16)**; falta dar de alta el check |
 | B11 | Documentación al día | 🟢 | — | **Hecha (2026-11-12)** |
 | B12 | Dependencias: Dependabot y foto del contrato | 🟡 | O8 de cgho-ops | Pendiente |
 | B13 | Imagen sin root | 🟡 | B3 | Pendiente |
-| M1 | Recibir medios: webhook, descarga de Meta y bitácora | 🟡 | B1, B7 | Pendiente |
-| M2 | Subir el archivo y crear el borrador en el sistema de tickets | 🟡 | M1, F1 de cgho-ops | Pendiente |
-| M3 | Conversación: cliente y tipo | 🟡 | M2 | Pendiente |
-| M4 | Extracción con Claude Haiku | 🟡 | M2 | Pendiente |
-| M5 | Prueba de humo con medios y con el teléfono real | 🟡 | M3, M4 | Pendiente |
+| M1 | Recibir medios: webhook, descarga de Meta y bitácora | 🟡 | B1, B7 | Hecha (2026-12-08); falta confirmar con el teléfono el host de descarga y la forma del SHA |
+| M2 | Subir el archivo y crear el borrador en el sistema de tickets | 🟡 | M1, F1 de cgho-ops | Hecha (2026-12-08) |
+| M3 | Conversación: cliente y tipo | 🟡 | M2 | Hecha (2026-12-08) |
+| M4 | Extracción con Claude Haiku | 🟡 | M2 | Hecha (2026-12-08), apagada; encenderla espera la llave y el aviso de privacidad |
+| M5 | Prueba de humo con medios y con el teléfono real | 🟡 | M3, M4 | Partes 1 y 2 hechas (2026-12-08); falta la prueba con el teléfono |
 
 Orden sugerido: B1, B2, B4, B6, B9, B10 (rápidas) → B3 → B5 → B7 → B8 →
 M1…M5 → B12, B13.
 
-**Estado al 2026-11-24.** Hechas las rápidas, B3 y B5 (con la O3 de
-cgho-ops, también hecha); sigue B7. Lo que cada orden hecha dejó para verificar con el servidor o el
+**Estado al 2026-12-08.** Hechas las rápidas, B3, B5 (con la O3 de
+cgho-ops, también hecha), B7, B8, M1, M2, M3 y M4 (apagada: encenderla espera la
+llave de Anthropic y el aviso de privacidad) y las partes 1 y 2 de M5 (el sink y la
+prueba de humo del comprobante); falta la parte 3, la prueba con el teléfono. Lo que cada orden hecha dejó para verificar con el servidor o el
 teléfono está en su apartado («Verificación humana»), y junto:
 
 1. Revisar el `.env` del servidor contra `.env.example` **antes** de desplegar:
@@ -340,6 +342,24 @@ buffer.
 fila. Fila sin `processed_at` al arrancar → se reprocesa y queda marcada. Bloque
 con un `wamid` repetido → el texto aparece una vez en la descripción.
 
+**Hecha el 2026-12-08** (migración `f3d9b2c7a481`, `services/inbox.py`,
+pruebas en `tests/test_inbox.py` y en `test_conversation_flow.py`). Lo que se
+decidió al hacerla:
+
+- Las filas que ya existían se dan por procesadas (`processed_at =
+  received_at`): sin eso, el primer arranque tras desplegar reprocesaría los
+  mensajes de la última hora.
+- Un mensaje sin marcar de hace más de una hora no se reprocesa (su buffer y
+  su sesión ya vencieron): solo se cuenta en el log.
+- Si falla el manejo, la fila se queda sin marcar y el siguiente arranque la
+  reintenta; un error al reprocesar un mensaje no detiene a los demás ni el
+  arranque.
+- La prueba de concurrencia hace lenta la consulta de la whitelist con
+  `pg_sleep` para que las dos entregas se crucen de verdad; con el webhook
+  anterior da 500.
+- `ticket_creations.created_at` quedó `NOT NULL` en la misma migración;
+  `workers.role` se deja (decisión del dueño del repo, 2026-12-08).
+
 **Anotado el 2026-11-16, para la migración de esta orden.** `alembic check`
 enseña una diferencia entre el modelo y la base: `ticket_creations.created_at`
 es `NOT NULL` en el modelo y admite nulos en la base (la migración
@@ -371,6 +391,25 @@ sobrescribe cualquier sesión en curso.
 **Pruebas nuevas.** Fallo y luego toque a los 5 min → se crea. Fallo y
 vencimiento → mensaje al trabajador y sesión cerrada, sin segunda llamada al
 sistema de tickets. Buffer que cierra con sesión activa → no la sobrescribe.
+
+**Hecha el 2026-12-08** (pruebas en `test_conversation_flow.py`,
+`test_buffer.py` y `test_session.py`). Lo que se decidió al hacerla:
+
+- Un segundo fallo abre otra ventana completa. Para eso, un vigilante de
+  sesión que despierta y encuentra la sesión renovada **en el mismo paso**
+  sigue esperando lo que le queda (antes disparaba con la ventana vieja).
+- El vencimiento y el reemplazo toman el candado de `_finish`
+  (`bot:locks:finish:{phone}`): un toque que justo está reintentando se deja
+  terminar.
+- La espera del buffer la decide el orquestador (`session_in_progress`); el
+  buffer solo sabe posponer. Un mensaje nuevo durante la espera sigue
+  reiniciando la ventana del bloque.
+- Al reemplazar una sesión **se le avisa al trabajador** (el plan solo pedía
+  registrarla): perder un bloque en silencio es justo lo que esta orden
+  arregla. Si aún no había prioridad, la bitácora anota la que se habría
+  puesto por default (`media`); una sesión ya en reintento no se registra dos
+  veces.
+- Sin migración: todo vive en Redis y en la bitácora que ya existía.
 
 ### B9 — `/health` de verdad 🟢
 
@@ -510,7 +549,8 @@ Finanzas lo revisa y lo aprueba desde la web. El bot nunca registra dinero.
 
 Copia del de `cgho-ops`; si difieren, manda aquel.
 
-- `PUT /internal/finance/intake-files?filename=<nombre>`: cuerpo crudo →
+- `PUT /internal/finance/intake-files` (sin `?filename=`: el nombre va en el
+  borrador; cgho-ops lo quitó al hacer F1, 2026-12-08): cuerpo crudo →
   `{ "sha256", "size_bytes", "content_type" }`. `413` si pasa del tope, `422` si
   el tipo no se acepta.
 - `POST /internal/finance/intakes`: `source` (`"whatsapp"`), `external_ref` (el
@@ -518,7 +558,12 @@ Copia del de `cgho-ops`; si difieren, manda aquel.
   `kind_hint` (`cobro` / `pago` / `desconocido`), `file` (`sha256`, `filename`),
   `caption`, `extraction` →
   `{ "id", "intake_number", "possible_duplicate" }`. `201` si lo creó, `200` si
-  ya existía con ese `wamid`.
+  ya existía con ese `wamid` (de la misma persona; de otra, `422`).
+- **F1 de cgho-ops ya está hecha** (2026-12-08, en la rama `bandeja` de ese
+  repo, sin desplegar). Lo que la lectura traiga mal (monto, fecha, un valor
+  fuera de catálogo) el servidor lo guarda vacío con un aviso; una llave fuera
+  del contrato o un monto numérico es `422`. Contrato vigente en
+  `cgho-ops/docs/INTEGRACION-BOT-WHATSAPP.md`.
 
 Forma de `extraction`:
 
@@ -593,6 +638,35 @@ se manda el token. Archivo más grande que el tope → se corta. SHA distinto �
 
 **No hacer.** No escribir el archivo a disco ni guardarlo en `bot_db`.
 
+**Hecha el 2026-12-08** (decisión #24; `services/media/`, migración
+`a8c41e9d2b67`, `get_media_info` y `download_media` en `services/meta/client.py`,
+pruebas en `test_media_receiver.py`, `test_meta_media.py` y
+`test_webhook_dispatcher.py`). Lo que se decidió al hacerla:
+
+- **Las revisiones van de la más barata a la más cara**: ya atendido, límite
+  por hora, tipo del mensaje, datos en Meta (tipo y tamaño antes de bajar) y
+  la descarga. Lo que se va a rechazar no le pide nada a Meta.
+- **Stickers, audios y videos también pasan por el receptor**, para
+  contestarle al trabajador qué se acepta: Meta manda el sticker como tipo
+  `sticker`, no como `image`, así que la revisión por tipo de mensaje no lo
+  habría visto.
+- **El límite por hora avisa una sola vez** (al pasarlo); lo demás se registra
+  como `rejected` sin contestar, para no responder foto por foto.
+- **El SHA-256 de Meta se acepta en hexadecimal o en base64**: los ejemplos
+  de Meta traen las dos formas. Sin el dato no hay contra qué comparar y vale el
+  que calcula el sistema de tickets al guardar.
+- La fila se escribe al final del intento con su estatus (`received`,
+  `rejected` o `failed`); M2 la actualiza. `received` aún no le contesta al
+  trabajador: eso es M3.
+
+**Verificación humana pendiente (teléfono, 2026-12-09):** mandar una foto y un
+PDF al número de pruebas y confirmar en el log o en `media_intakes` el host de
+la URL de descarga (para `META_MEDIA_ALLOWED_HOSTS`) y la forma del `sha256`.
+Con M2, si todo pasa, el comprobante aparece en la bandeja de Finanzas como
+`C-N`. **Ojo:** la prueba va contra el bot al que apunta el webhook de Meta; el
+`.env` del bot de desarrollo en esta máquina tiene vacíos los cuatro secretos
+de Meta (con B1 no arranca así), así que ahí no sirve.
+
 #### M2 — Subir y crear el borrador 🟡
 
 `services/ticket_system/client.py`: `upload_intake_file(content, filename)` y
@@ -603,6 +677,28 @@ que la decisión #21).
 
 **Pruebas.** Con `pytest-httpx`: forma exacta de las dos peticiones (cabecera
 del token, cuerpo crudo, JSON). `422` del servidor → `failed` y aviso.
+
+**Hecha el 2026-12-08** (`services/media/submitter.py`, `upload_intake_file` y
+`create_intake` en `services/ticket_system/client.py`, pruebas en
+`test_intake_submitter.py`). Lo que se decidió al hacerla:
+
+- **El archivo se sube en cuanto se baja**, antes de preguntar nada: así no se
+  queda en memoria mientras se espera al trabajador; M3 solo necesitará el
+  `sha256` y el nombre para crear el borrador al final.
+- **Hasta que exista M3, el borrador se crea en seguida**, sin cliente y como
+  `desconocido` (lo que el plan pide cuando nadie contesta), y se confirma
+  con su número. Con eso la foto ya llega completa a la bandeja; M3 inserta las
+  preguntas antes de crear.
+- **Una foto no trae nombre**: se le pone `whatsapp-<sha>.jpg`; un documento
+  conserva el suyo (el otro lado lo limpia y le corrige la extensión).
+- Sin `external_user_id` no se sube nada: `failed` y el mismo aviso que en
+  tickets (decisión #14).
+- **Probado contra el cgho-ops de desarrollo** desde el contenedor del bot:
+  subir, crear y repetir la creación devuelven el mismo borrador.
+- Un intento que se cae entre bajar y crear se queda en `received` o
+  `uploaded`: el reproceso de B7 no lo repite (ya está en la bitácora), y con
+  el `media_id` se puede reintentar a mano mientras Meta conserve el archivo
+  (30 días).
 
 #### M3 — Conversación 🟡
 
@@ -633,6 +729,26 @@ del token, cuerpo crudo, JSON). `422` del servidor → `failed` y aviso.
 **Pruebas.** Flujo completo de un archivo; tanda de tres con una sola pregunta;
 los dos vencimientos; texto que llega durante la espera de cliente se toma como
 la respuesta; sesión de tickets activa al llegar un medio.
+
+**Hecha el 2026-12-08** (`services/media/batch.py`, la conversación en
+`services/conversation/orchestrator.py`, pruebas en
+`test_intake_conversation.py` y `test_intake_submitter.py`). Lo que se decidió
+al hacerla:
+
+- **La pregunta de cliente es la de los tickets**, sin copiarla: después del
+  cliente, `_after_client` decide por `kind` si sigue la prioridad o el tipo.
+  Las sesiones nuevas de ticket guardan `kind: "ticket"` explícito.
+- **La tanda solo guarda lo necesario para crear el borrador** (el archivo ya se
+  subió en M2): `sha256`, nombre, pie de foto, lectura y la persona.
+- **Lo que pasa del tope de 10 se vuelve otra tanda**, con su propia pregunta.
+- **Si un bloque de texto reemplaza una tanda** (la regla de B8), sus borradores
+  se crean con el cliente que ya se hubiera escogido y como `desconocido`, en
+  vez de registrarse como ticket fallido.
+- **Una sola confirmación por tanda** («Enviados a Finanzas para verificación
+  (C-31, C-32)»), que cuenta los repetidos y las fallas sin detener a los
+  demás.
+- El tipo vence con la misma espera que la prioridad
+  (`PRIORITY_RESPONSE_TIMEOUT_SECONDS`).
 
 #### M4 — Extracción con Claude Haiku 🟡
 
@@ -679,6 +795,40 @@ sin datos reales.
 **No hacer.** No usar el resultado para elegir cliente ni tipo. No reintentar la
 extracción en bucle: un intento.
 
+**Hecha el 2026-12-08, apagada** (`services/llm/vision.py`,
+`services/llm/receipt.py`, SDK `anthropic==2.18.0`; pruebas en
+`test_receipt_reading.py`, `test_intake_submitter.py`,
+`test_intake_conversation.py` y `test_config.py`). Lo que se decidió al hacerla:
+
+- **La lectura corre a la par de la subida** (`asyncio.gather`), no después: el
+  trabajador no espera dos veces. Si no hay persona del otro lado
+  (`external_user_id`), no se lee: no se paga una lectura que no va a ningún
+  lado.
+- **La tanda espera a los archivos que se siguen leyendo.** Un contador por
+  teléfono en Redis (`bot:pending:media_batch:*`, con TTL de 2 minutos por si el
+  proceso muere) pospone el cierre igual que una conversación en curso: sin él,
+  una foto que tardara más que la ventana de 15 s abría una segunda pregunta.
+- **La forma que se le pide al modelo es plana** (`ReceiptReading`, todo
+  obligatorio pero anulable, catálogos como `Literal`) y aquí se arma la
+  `extraction` del contrato (`schema_version` 1, `extractor.method = "vision"`).
+- **Lo que no se manda:** XML, imágenes de más de 5 MB (el tope de la API) y
+  todo si `VISION_PROVIDER=none`.
+- **El tiempo:** `VISION_TIMEOUT_SECONDS` (30) cubre todo; el SDK reintenta una
+  vez lo que vale la pena (red, 429, 5xx) dentro de ese tiempo.
+- **Las pruebas simulan la API con un transporte de `httpx2`** además del
+  extractor falso del plan: así se prueba la forma exacta de la petición
+  (imagen o documento antes del texto, salida estructurada, esfuerzo `low`).
+- **Comprobante de ejemplo** sin datos reales:
+  `api/tests/fixtures/sample_receipt.py` escribe un PDF; lo usa la prueba `live`
+  y sirve para probar con el teléfono (README, «Probar la lectura de
+  comprobantes con el teléfono»).
+
+**Verificación humana.** Con la llave en desarrollo y solo con el comprobante de
+ejemplo (o capturas inventadas): correr la prueba `live`
+(`pytest -m live -k receipt`) y mandar el PDF por WhatsApp; el borrador debe
+salir en la bandeja con monto, fecha y referencia sugeridos. Encenderla en
+producción espera la llave con facturación y el aviso de privacidad.
+
 #### M5 — Prueba de humo con medios 🟡
 
 1. `scripts/meta_sink.py`: atender `GET /vXX/<media_id>` (devuelve una `url` que
@@ -699,3 +849,26 @@ extracción en bucle: un intento.
 
    Anotar además el host real de las URL de descarga de Meta, para fijar
    `meta_media_allowed_hosts`.
+
+**Partes 1 y 2 hechas el 2026-12-08** (`scripts/meta_sink.py`, fase 3 de
+`scripts/smoke_test.py`, la regla de origen en `services/meta/client.py` y su
+prueba en `test_meta_media.py`). Lo que se decidió al hacerlas:
+
+- **El host del sink no se agrega a `meta_media_allowed_hosts`**, como decía el
+  punto 1: el sink es `http` y la descarga exige `https`. En su lugar, el
+  cliente acepta además una URL **del mismo origen que `META_GRAPH_BASE_URL`**
+  (esquema, host y puerto): ahí el token ya viaja en cada llamada, así que no se
+  le da a nadie nuevo, y en producción ese origen es `https://graph.facebook.com`.
+- **El PDF sale de la imagen desplegada** (`tests/fixtures/sample_receipt.py`)
+  y no de una copia en `scripts/`: una sola fuente, sin datos reales.
+- **Cliente «Sin cliente» y tipo «No sé»**, como el ticket de prueba: el
+  borrador no se cuelga de un cliente real. Deja un borrador en la bandeja, con
+  el marcador en el pie de foto, que Finanzas descarta.
+- **`setup` espera a que el bot responda** por el proxy y muestra su log si no;
+  con `all`, `teardown` corre aunque `setup` falle.
+
+**No se pudo correr completa en local:** el bot de desarrollo no conecta a la
+base (la contraseña de `bot_role` en el Postgres de cgho-ops no coincide con la
+del `.env` del bot; es del entorno, no de esta orden). Se comprobó que `setup`
+lo detecta y que `teardown` deja todo como estaba. Correrla cuando el bot de
+desarrollo arranque, o en el servidor.

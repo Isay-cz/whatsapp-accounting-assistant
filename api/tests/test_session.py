@@ -75,3 +75,27 @@ async def test_update_session_does_not_revive_an_expired_session(redis_client):
 
     assert updated is False
     assert await session.get_session(redis_client, phone) is None
+
+
+async def test_sesion_renovada_en_el_mismo_paso_aplaza_el_vigilante(redis_client):
+    """Un segundo fallo al crear el ticket abre otra ventana de reintento en
+    el mismo paso (orden B8): el vigilante que ya corría espera lo que le
+    queda a la sesión, no dispara con la ventana vieja."""
+    fired = []
+
+    async def on_timeout(phone, state):
+        fired.append(state)
+
+    phone = "16315551187"
+    await session.start_session(redis_client, phone, {"step": "awaiting_retry", "n": 1}, ttl_seconds=1)
+    await session.spawn_timeout_watcher(
+        redis_client, phone, wait_seconds=1, expected_step="awaiting_retry", on_timeout=on_timeout
+    )
+    await asyncio.sleep(0.5)
+    await session.start_session(redis_client, phone, {"step": "awaiting_retry", "n": 2}, ttl_seconds=2)
+
+    await asyncio.sleep(1.2)  # la ventana vieja ya venció
+    assert fired == []
+
+    await asyncio.sleep(1.2)  # la nueva, también
+    assert fired == [{"step": "awaiting_retry", "n": 2}]
