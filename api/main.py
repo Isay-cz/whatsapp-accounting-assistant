@@ -47,7 +47,10 @@ async def lifespan(app: FastAPI):
     # Re-levanta watchers de buffers/sesiones que quedaron a medias por un
     # restart durante una ventana de debounce (ver CLAUDE.md, services/buffer).
     recovered_buffers = await message_buffer.recover_watchers(
-        redis, settings.buffer_ttl_seconds, conversation_flow.on_buffer_close
+        redis,
+        settings.buffer_ttl_seconds,
+        conversation_flow.on_buffer_close,
+        conversation_flow.session_in_progress,
     )
     recovered_sessions = await session.recover_watchers(
         redis, conversation_flow.step_timeout_handlers

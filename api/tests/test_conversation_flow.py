@@ -15,16 +15,23 @@ from services.buffer import session as session_module
 from services.conversation.description import SEPARATOR
 from services.conversation.orchestrator import (
     ASK_PRIORITY_TEXT,
-    CREATION_FAILED_TEXT,
+    RETRY_EXPIRED_TEXT,
+    SESSION_REPLACED_ERROR,
+    SESSION_REPLACED_TEXT,
     ConversationFlow,
+    creation_failed_text,
 )
+from services.buffer import message_buffer
 from services.llm.base import ExtractionResult
+
+from .conftest import wait_for
 
 
 class FakeSettings:
     buffer_ttl_seconds = 1
     client_response_timeout_seconds = 1
     priority_response_timeout_seconds = 1
+    creation_retry_window_seconds = 1
 
 
 def make_worker(
@@ -437,13 +444,13 @@ async def test_fallo_de_creacion_avisa_al_trabajador_y_conserva_la_sesion(redis_
     await flow.handle_interactive_reply("16315551201", "alta")
 
     # Se avisó, y se volvieron a mandar los botones para reintentar de un toque.
-    meta.send_text.assert_awaited_with("16315551201", CREATION_FAILED_TEXT)
+    meta.send_text.assert_awaited_with("16315551201", creation_failed_text(1))
     meta.send_buttons.assert_awaited_with("16315551201", ASK_PRIORITY_TEXT, ANY)
 
     # La sesión sigue viva y con el bloque intacto.
     state = await session_module.get_session(redis_client, "16315551201")
     assert state is not None
-    assert state["step"] == "awaiting_priority"
+    assert state["step"] == "awaiting_retry"
     assert state["messages"] == ["mensaje que no se debe perder"]
 
     # Y el intento fallido quedó registrado, que es el caso que si no no deja rastro.
@@ -689,3 +696,137 @@ async def test_wamid_repetido_en_el_bloque_aparece_una_sola_vez(redis_client):
     description = ticket_system.create_ticket.await_args.kwargs["description"]
     assert description.count("necesito mi cfdi") == 1
     assert recorder.await_args.args[0].wamids == ["wamid.a", "wamid.b"]
+
+
+# -- Orden B8: ventana de reintento y sesiones que no se pisan ---------------
+
+
+def make_retry_flow(redis_client, worker, window, **overrides):
+    flow, llm, meta, ticket_system, recorder = make_flow(redis_client, worker)
+    settings = {"creation_retry_window_seconds": window, **overrides}
+    flow._settings = type("S", (FakeSettings,), settings)()
+    return flow, llm, meta, ticket_system, recorder
+
+
+async def test_toque_dentro_de_la_ventana_de_reintento_crea_el_ticket(redis_client):
+    """Antes, tras un fallo la sesión duraba lo mismo que la espera de
+    prioridad y sin vigilante. Ahora un toque minutos después todavía crea
+    el ticket (aquí, después de que la espera de prioridad habría vencido)."""
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_retry_flow(redis_client, worker, window=3)
+    ticket_system.create_ticket.side_effect = [
+        RuntimeError("503 del sistema de tickets"),
+        CreatedTicket(id="ticket-777", ticket_number=777),
+    ]
+    phone = "16315551230"
+    await _at_priority(flow, phone)
+
+    await flow.handle_interactive_reply(phone, "alta")  # falla
+    meta.send_text.assert_awaited_with(phone, creation_failed_text(3))
+    await asyncio.sleep(1.5)
+    await flow.handle_interactive_reply(phone, "baja")  # reintenta
+
+    meta.send_text.assert_awaited_with(phone, "Ticket #777 creado")
+    assert await session_module.get_session(redis_client, phone) is None
+
+
+async def test_al_vencer_la_ventana_se_avisa_y_no_se_reintenta_solo(redis_client):
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_retry_flow(redis_client, worker, window=1)
+    ticket_system.create_ticket.side_effect = RuntimeError("503 del sistema de tickets")
+    phone = "16315551231"
+    await _at_priority(flow, phone)
+
+    await flow.handle_interactive_reply(phone, "alta")  # falla
+
+    sent = lambda: [c.args[1] for c in meta.send_text.await_args_list]  # noqa: E731
+    await wait_for(lambda: RETRY_EXPIRED_TEXT in sent(), message="no avisó el vencimiento")
+    assert await session_module.get_session(redis_client, phone) is None
+    ticket_system.create_ticket.assert_awaited_once()  # nunca reintenta solo
+    assert [c.args[0].status for c in recorder.await_args_list] == [CreationStatus.failed]
+
+
+async def test_un_segundo_fallo_abre_otra_ventana(redis_client):
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_retry_flow(redis_client, worker, window=2)
+    ticket_system.create_ticket.side_effect = RuntimeError("503 del sistema de tickets")
+    phone = "16315551232"
+    await _at_priority(flow, phone)
+
+    await flow.handle_interactive_reply(phone, "alta")  # falla: ventana hasta t=2
+    await asyncio.sleep(1.2)
+    await flow.handle_interactive_reply(phone, "alta")  # falla: ventana hasta t≈3.2
+    await asyncio.sleep(1.3)
+
+    state = await session_module.get_session(redis_client, phone)
+    assert state is not None and state["step"] == "awaiting_retry"
+    sent = lambda: [c.args[1] for c in meta.send_text.await_args_list]  # noqa: E731
+    assert RETRY_EXPIRED_TEXT not in sent()
+    await wait_for(lambda: RETRY_EXPIRED_TEXT in sent(), message="no avisó el vencimiento")
+
+
+async def test_bloque_que_cierra_con_una_sesion_en_curso_espera_y_no_la_pisa(
+    redis_client, monkeypatch
+):
+    """El trabajador manda otro mensaje mientras se le pregunta la prioridad
+    del bloque anterior: el bloque nuevo espera, el anterior termina su
+    ticket y después arranca el nuevo."""
+    monkeypatch.setattr(message_buffer, "HOLD_SECONDS", 0.3)
+    worker = make_worker()
+    # La espera de prioridad, larga: aquí la contesta el trabajador.
+    flow, llm, meta, ticket_system, recorder = make_retry_flow(
+        redis_client, worker, window=60, priority_response_timeout_seconds=30
+    )
+    phone = "16315551233"
+    await _at_priority(flow, phone)
+
+    await flow.handle_incoming_message(phone, "otro asunto", wamid="wamid.nuevo")
+    await asyncio.sleep(1.4)  # el bloque nuevo ya habría cerrado
+    state = await session_module.get_session(redis_client, phone)
+    assert state["step"] == "awaiting_priority"
+    assert state["messages"] == ["mensaje"]
+
+    await flow.handle_interactive_reply(phone, "alta")
+    meta.send_text.assert_awaited_with(phone, "Ticket #482 creado")
+
+    await wait_for(lambda: llm.extract_title.await_count == 2, message="el bloque nuevo no cerró")
+    state = await session_module.get_session(redis_client, phone)
+    assert state["step"] == "awaiting_client"
+    assert state["messages"] == ["otro asunto"]
+    assert SESSION_REPLACED_TEXT not in [c.args[1] for c in meta.send_text.await_args_list]
+
+
+async def test_sesion_que_no_termina_se_reemplaza_y_queda_en_la_bitacora(redis_client):
+    """Agotada la espera del buffer, el bloque nuevo reemplaza la sesión: la
+    anterior se registra como fallida y se avisa al trabajador."""
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_flow(redis_client, worker)
+    phone = "16315551234"
+    await flow.on_buffer_close(phone, block("bloque viejo"))  # espera cliente
+
+    await flow.on_buffer_close(phone, [BufferedMessage(wamid="wamid.n", body="bloque nuevo")])
+
+    registro = recorder.await_args.args[0]
+    assert registro.status == CreationStatus.failed
+    assert registro.error == SESSION_REPLACED_ERROR
+    assert registro.wamids == ["wamid.0"]
+    assert registro.priority == "media"
+    meta.send_text.assert_any_await(phone, SESSION_REPLACED_TEXT)
+    state = await session_module.get_session(redis_client, phone)
+    assert state["messages"] == ["bloque nuevo"]
+    assert state["step"] == "awaiting_client"
+
+
+async def test_sesion_en_reintento_reemplazada_no_se_registra_dos_veces(redis_client):
+    """Su fallo ya está en la bitácora: reemplazarla solo avisa."""
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_retry_flow(redis_client, worker, window=60)
+    ticket_system.create_ticket.side_effect = RuntimeError("503 del sistema de tickets")
+    phone = "16315551235"
+    await _at_priority(flow, phone)
+    await flow.handle_interactive_reply(phone, "alta")  # falla
+
+    await flow.on_buffer_close(phone, [BufferedMessage(wamid="wamid.n", body="bloque nuevo")])
+
+    assert [c.args[0].error for c in recorder.await_args_list] == ["503 del sistema de tickets"]
+    meta.send_text.assert_any_await(phone, SESSION_REPLACED_TEXT)

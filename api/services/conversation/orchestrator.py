@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from typing import Any, Awaitable, Callable
@@ -25,6 +26,12 @@ logger = logging.getLogger(__name__)
 
 STEP_AWAITING_CLIENT = "awaiting_client"
 STEP_AWAITING_PRIORITY = "awaiting_priority"
+# Tras un fallo al crear el ticket: la sesión espera un toque de prioridad
+# durante `creation_retry_window_seconds` (orden B8). Al vencer no se
+# reintenta solo (decisión #21).
+STEP_AWAITING_RETRY = "awaiting_retry"
+# Pasos en los que un toque de prioridad crea el ticket.
+_PRIORITY_STEPS = frozenset({STEP_AWAITING_PRIORITY, STEP_AWAITING_RETRY})
 
 PRIORITY_OPTIONS = [
     {"id": Priority.alta.value, "title": "Alta"},
@@ -48,10 +55,26 @@ MAX_CLIENT_MATCHES = 9
 FINISH_LOCK_SECONDS = 30
 
 ASK_PRIORITY_TEXT = "¿Qué prioridad tiene?"
-CREATION_FAILED_TEXT = (
-    "No se pudo crear el ticket ahora mismo. Tus mensajes no se perdieron: "
-    "vuelve a elegir la prioridad para reintentar."
+RETRY_EXPIRED_TEXT = (
+    "No se pudo crear el ticket y venció el tiempo para reintentar. Tus "
+    "mensajes quedaron registrados en el bot: avisa a un administrador."
 )
+SESSION_REPLACED_TEXT = (
+    "Tu ticket anterior no se llegó a crear: lo reemplazaron tus mensajes "
+    "nuevos. Si lo necesitas, vuelve a mandarlo."
+)
+# Lo que se anota en `ticket_creations` cuando un bloque nuevo reemplaza a
+# una sesión que no terminó (orden B8).
+SESSION_REPLACED_ERROR = "sesión reemplazada"
+
+
+def creation_failed_text(retry_window_seconds: int) -> str:
+    minutes = max(1, retry_window_seconds // 60)
+    return (
+        "No se pudo crear el ticket ahora mismo. Tus mensajes no se perdieron: "
+        f"vuelve a elegir la prioridad en los próximos {minutes} minutos para "
+        "reintentar."
+    )
 NO_EXTERNAL_USER_TEXT = (
     "No se pudo crear el ticket: tu usuario no está vinculado al sistema de "
     "tickets todavía. Avisa a un administrador."
@@ -124,7 +147,13 @@ class ConversationFlow:
         return {
             STEP_AWAITING_CLIENT: self._on_client_timeout,
             STEP_AWAITING_PRIORITY: self._on_priority_timeout,
+            STEP_AWAITING_RETRY: self._on_retry_timeout,
         }
+
+    async def session_in_progress(self, phone: str) -> bool:
+        """Lo consulta el buffer antes de cerrar un bloque (orden B8): con
+        una sesión en curso, el bloque nuevo espera en vez de pisarla."""
+        return await session.get_session(self._redis, phone) is not None
 
     # -- Entrada desde el webhook --------------------------------------
 
@@ -141,7 +170,11 @@ class ConversationFlow:
             self._redis, phone, text, self._settings.buffer_ttl_seconds, wamid=wamid
         )
         await message_buffer.spawn_watcher_if_needed(
-            self._redis, phone, self._settings.buffer_ttl_seconds, self.on_buffer_close
+            self._redis,
+            phone,
+            self._settings.buffer_ttl_seconds,
+            self.on_buffer_close,
+            self.session_in_progress,
         )
 
     async def handle_interactive_reply(self, phone: str, reply_id: str) -> None:
@@ -169,7 +202,7 @@ class ConversationFlow:
                 )
                 return
             await self._ask_priority(phone, state, client_id=client_id)
-        elif step == STEP_AWAITING_PRIORITY:
+        elif step in _PRIORITY_STEPS:
             if reply_id not in VALID_PRIORITIES:
                 logger.info(
                     "Respuesta ignorada para %s: %r no es una prioridad", phone, reply_id
@@ -188,6 +221,8 @@ class ConversationFlow:
                 phone,
             )
             return
+
+        await self._replace_unfinished_session(phone)
 
         bodies = [m.body for m in messages]
         result = await self._llm.extract_title(bodies)
@@ -218,6 +253,46 @@ class ConversationFlow:
             self._on_client_timeout,
         )
         await self._meta.send_text(phone, "¿A qué cliente corresponde? Escribe el nombre.")
+
+    async def _replace_unfinished_session(self, phone: str) -> None:
+        """El buffer ya esperó a que terminara la sesión anterior (hasta dos
+        minutos) y sigue ahí: el bloque nuevo la reemplaza, pero el anterior
+        queda en la bitácora como fallido y se le avisa al trabajador. Antes
+        se pisaba en silencio (orden B8).
+
+        Toma el candado de `_finish`: si justo se está creando el ticket
+        anterior, se deja terminar."""
+        lock = finish_lock_key(phone)
+        for _ in range(FINISH_LOCK_SECONDS):
+            if await self._redis.set(lock, "1", nx=True, ex=FINISH_LOCK_SECONDS):
+                break
+            await asyncio.sleep(1)
+        else:
+            logger.warning("El candado de creación de %s no se soltó; se reemplaza igual", phone)
+        try:
+            previous = await session.get_session(self._redis, phone)
+            if previous is None:
+                return
+            logger.warning(
+                "Bloque nuevo de %s reemplaza una sesión sin terminar (paso %s)",
+                phone,
+                previous.get("step"),
+            )
+            await session.clear_session(self._redis, phone)
+            # Si ya había fallado, su intento ya está en la bitácora.
+            if previous.get("step") != STEP_AWAITING_RETRY:
+                await self._log(
+                    previous,
+                    self._entities_from(previous),
+                    # Aún no se había elegido: se anota la que se habría
+                    # puesto por default.
+                    previous.get("priority") or DEFAULT_PRIORITY,
+                    CreationStatus.failed,
+                    error=SESSION_REPLACED_ERROR,
+                )
+            await self._meta.send_text(phone, SESSION_REPLACED_TEXT)
+        finally:
+            await self._redis.delete(lock)
 
     # -- Confirmación de cliente -------------------------------------------
 
@@ -303,7 +378,7 @@ class ConversationFlow:
             current = await session.get_session(self._redis, phone)
             if (
                 current is None
-                or current.get("step") != STEP_AWAITING_PRIORITY
+                or current.get("step") not in _PRIORITY_STEPS
                 or current.get("attempt_id") != state.get("attempt_id")
             ):
                 logger.info("La sesión de %s ya se resolvió; no se crea otro ticket", phone)
@@ -360,12 +435,18 @@ class ConversationFlow:
             await self._log(state, entities, priority, CreationStatus.failed, error=str(exc))
             # La sesión NO se borra: si se borrara, el bloque de mensajes se
             # perdería y el trabajador se quedaría sin saber que su ticket no
-            # existe (CLAUDE.md, decisión #21). Se refresca su TTL y se
-            # vuelven a mandar los botones para que un toque reintente.
-            await session.start_session(
-                self._redis, phone, state, self._settings.priority_response_timeout_seconds
+            # existe (CLAUDE.md, decisión #21). Pasa al paso de reintento, con
+            # su propia ventana y su vigilante (orden B8): antes solo se
+            # renovaba el TTL, sin vigilante, y a los 90 s el bloque se perdía
+            # en silencio. Un segundo fallo renueva la ventana; el vigilante
+            # que ya corría la respeta.
+            window = self._settings.creation_retry_window_seconds
+            retry_state = {**state, "step": STEP_AWAITING_RETRY, "priority": priority}
+            await session.start_session(self._redis, phone, retry_state, window)
+            await session.spawn_timeout_watcher(
+                self._redis, phone, window, STEP_AWAITING_RETRY, self._on_retry_timeout
             )
-            await self._meta.send_text(phone, CREATION_FAILED_TEXT)
+            await self._meta.send_text(phone, creation_failed_text(window))
             await self._meta.send_buttons(phone, ASK_PRIORITY_TEXT, PRIORITY_OPTIONS)
             return
 
@@ -379,6 +460,31 @@ class ConversationFlow:
             ticket_number=ticket.ticket_number,
         )
         await self._meta.send_text(phone, f"Ticket #{ticket.ticket_number} creado")
+
+    async def _on_retry_timeout(self, phone: str, state: dict[str, Any]) -> None:
+        """Venció la ventana de reintento: se avisa y se cierra la sesión, sin
+        otra llamada al sistema de tickets (decisión #21). El intento fallido
+        ya quedó en `ticket_creations`.
+
+        Con el candado de `_finish`: si justo ahora un toque está
+        reintentando, se deja terminar; si vuelve a fallar, abre otra
+        ventana."""
+        lock = finish_lock_key(phone)
+        if not await self._redis.set(lock, "1", nx=True, ex=FINISH_LOCK_SECONDS):
+            logger.info("Reintento en curso para %s al vencer la ventana; se deja terminar", phone)
+            return
+        try:
+            current = await session.get_session(self._redis, phone)
+            if (
+                current is None
+                or current.get("step") != STEP_AWAITING_RETRY
+                or current.get("attempt_id") != state.get("attempt_id")
+            ):
+                return
+            await session.clear_session(self._redis, phone)
+            await self._meta.send_text(phone, RETRY_EXPIRED_TEXT)
+        finally:
+            await self._redis.delete(lock)
 
     @staticmethod
     def _entities_from(state: dict[str, Any]) -> ExtractedEntities | None:

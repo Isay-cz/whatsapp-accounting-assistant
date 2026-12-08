@@ -68,7 +68,7 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | B5 | Llave de idempotencia y candado al crear el ticket | 🟡 | pareja: O3 de cgho-ops | Hecha (2026-11-24) |
 | B6 | Validar las respuestas interactivas contra el paso | 🟢 | — | **Hecha (2026-11-16)** |
 | B7 | Deduplicación atómica y mensajes que no se pierden en un reinicio | 🟡 | — | Hecha (2026-12-08) |
-| B8 | Ventana de reintento tras un fallo; una sesión no pisa a otra | 🟡 | B5 | Pendiente |
+| B8 | Ventana de reintento tras un fallo; una sesión no pisa a otra | 🟡 | B5 | Hecha (2026-12-08) |
 | B9 | `/health` que revisa Postgres y Redis; healthcheck en el compose | 🟢 | — | **Hecha (2026-11-16)** |
 | B10 | Canal de alertas de Meta (healthchecks.io, aprobado el 2026-11-12) | 🟢 | — | **Hecha (2026-11-16)**; falta dar de alta el check |
 | B11 | Documentación al día | 🟢 | — | **Hecha (2026-11-12)** |
@@ -84,7 +84,8 @@ Orden sugerido: B1, B2, B4, B6, B9, B10 (rápidas) → B3 → B5 → B7 → B8 �
 M1…M5 → B12, B13.
 
 **Estado al 2026-12-08.** Hechas las rápidas, B3, B5 (con la O3 de
-cgho-ops, también hecha) y B7; sigue B8. Lo que cada orden hecha dejó para verificar con el servidor o el
+cgho-ops, también hecha), B7 y B8; sigue M1 (que además necesita la F1 de
+cgho-ops para M2). Lo que cada orden hecha dejó para verificar con el servidor o el
 teléfono está en su apartado («Verificación humana»), y junto:
 
 1. Revisar el `.env` del servidor contra `.env.example` **antes** de desplegar:
@@ -389,6 +390,25 @@ sobrescribe cualquier sesión en curso.
 **Pruebas nuevas.** Fallo y luego toque a los 5 min → se crea. Fallo y
 vencimiento → mensaje al trabajador y sesión cerrada, sin segunda llamada al
 sistema de tickets. Buffer que cierra con sesión activa → no la sobrescribe.
+
+**Hecha el 2026-12-08** (pruebas en `test_conversation_flow.py`,
+`test_buffer.py` y `test_session.py`). Lo que se decidió al hacerla:
+
+- Un segundo fallo abre otra ventana completa. Para eso, un vigilante de
+  sesión que despierta y encuentra la sesión renovada **en el mismo paso**
+  sigue esperando lo que le queda (antes disparaba con la ventana vieja).
+- El vencimiento y el reemplazo toman el candado de `_finish`
+  (`bot:locks:finish:{phone}`): un toque que justo está reintentando se deja
+  terminar.
+- La espera del buffer la decide el orquestador (`session_in_progress`); el
+  buffer solo sabe posponer. Un mensaje nuevo durante la espera sigue
+  reiniciando la ventana del bloque.
+- Al reemplazar una sesión **se le avisa al trabajador** (el plan solo pedía
+  registrarla): perder un bloque en silencio es justo lo que esta orden
+  arregla. Si aún no había prioridad, la bitácora anota la que se habría
+  puesto por default (`media`); una sesión ya en reintento no se registra dos
+  veces.
+- Sin migración: todo vive en Redis y en la bitácora que ya existía.
 
 ### B9 — `/health` de verdad 🟢
 

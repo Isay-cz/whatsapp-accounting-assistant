@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     buffer_ttl_seconds: int = 45
     client_response_timeout_seconds: int = 60
     priority_response_timeout_seconds: int = 60
+    # Ventana para reintentar con un toque tras un fallo al crear el ticket
+    # (orden B8). Al vencer se avisa y se cierra la sesión, sin reintento
+    # automático (decisión #21).
+    creation_retry_window_seconds: int = 900
 
     # LLM — DeepSeek
     llm_provider: str = "deepseek"
