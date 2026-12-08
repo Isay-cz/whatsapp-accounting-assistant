@@ -37,7 +37,14 @@ python3 smoke_test.py all --keep       # deja el sink arriba para inspeccionarlo
 ```
 
 Los subcomandos por separado (`setup`, `run`, `teardown`) sirven para iterar:
-`setup` una vez, `run` las veces que haga falta, `teardown` al final.
+`setup` una vez, `run` las veces que haga falta, `teardown` al final. `setup`
+espera a que el bot responda por el proxy; si no responde, muestra sus últimas
+líneas de log. Con `all`, `teardown` corre aunque `setup` falle.
+
+En una máquina de desarrollo se puede correr contra los stacks locales con
+`--bot-dir`, `--ops-dir` y `--base-url http://localhost`. Detén antes el stack
+de `docker-compose.test.yml`: el script encuentra Postgres y Redis por nombre y
+podría tomar los de prueba.
 
 ## Qué verifica
 
@@ -58,6 +65,21 @@ verifica las dos bases: `ticket_creations` con los tres mensajes vinculados
 (decisión #20), y del otro lado que el ticket exista con el `created_by`
 correcto, la descripción con el texto crudo y el departamento derivado
 server-side (decisión #8).
+
+**3 · Comprobante** (orden M5) — `smoke_test.py` saca de la imagen desplegada
+el PDF de ejemplo (`tests/fixtures/sample_receipt.py`, sin datos reales), se lo
+deja al sink y manda un mensaje `document` firmado con su `id`. El bot pide los
+datos del archivo al sink como se los pediría a Meta, lo baja (el sink registra
+que llegó con el token), lo sube al sistema de tickets y pregunta cliente
+(«Sin cliente») y tipo («No sé»). Verifica `media_intakes` y el borrador en
+`finance_intakes`: mismo número, a nombre del trabajador, mismo SHA-256, tipo y
+tamaño releídos allá. Si la lectura con el modelo está prendida (M4), lo anota.
+`--skip-media` salta esta fase.
+
+El sink sirve el archivo en su propio `http`. El bot solo manda el token a una
+URL `https` de `META_MEDIA_ALLOWED_HOSTS` **o del mismo origen que
+`META_GRAPH_BASE_URL`**, que es justo el sink: ahí el token ya viaja en cada
+llamada. No hay que abrir la lista ni aceptar `http` en general.
 
 ## Requisitos del entorno
 
@@ -101,6 +123,9 @@ A propósito, como evidencia:
   prioridad baja y sin cliente — para que no encabece la cola de nadie ni se
   cuelgue del historial de un cliente real
 - ~US$0.001 de DeepSeek
+- **Un borrador en la bandeja de Finanzas** (`/finanzas/bandeja`), sin cliente,
+  «desconocido» y con el marcador en el pie de foto; Finanzas lo descarta.
+  Filas en `raw_messages` y `media_intakes` con `wamid` `wamid.smoke.<id>.media`
 
 `teardown` restaura el `.env` y quita el sink, pero no borra nada de eso.
 

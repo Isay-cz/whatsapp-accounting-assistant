@@ -78,14 +78,15 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | M2 | Subir el archivo y crear el borrador en el sistema de tickets | 🟡 | M1, F1 de cgho-ops | Hecha (2026-12-08) |
 | M3 | Conversación: cliente y tipo | 🟡 | M2 | Hecha (2026-12-08) |
 | M4 | Extracción con Claude Haiku | 🟡 | M2 | Hecha (2026-12-08), apagada; encenderla espera la llave y el aviso de privacidad |
-| M5 | Prueba de humo con medios y con el teléfono real | 🟡 | M3, M4 | Pendiente |
+| M5 | Prueba de humo con medios y con el teléfono real | 🟡 | M3, M4 | Partes 1 y 2 hechas (2026-12-08); falta la prueba con el teléfono |
 
 Orden sugerido: B1, B2, B4, B6, B9, B10 (rápidas) → B3 → B5 → B7 → B8 →
 M1…M5 → B12, B13.
 
 **Estado al 2026-12-08.** Hechas las rápidas, B3, B5 (con la O3 de
 cgho-ops, también hecha), B7, B8, M1, M2, M3 y M4 (apagada: encenderla espera la
-llave de Anthropic y el aviso de privacidad); sigue M5, la prueba con el teléfono. Lo que cada orden hecha dejó para verificar con el servidor o el
+llave de Anthropic y el aviso de privacidad) y las partes 1 y 2 de M5 (el sink y la
+prueba de humo del comprobante); falta la parte 3, la prueba con el teléfono. Lo que cada orden hecha dejó para verificar con el servidor o el
 teléfono está en su apartado («Verificación humana»), y junto:
 
 1. Revisar el `.env` del servidor contra `.env.example` **antes** de desplegar:
@@ -848,3 +849,26 @@ producción espera la llave con facturación y el aviso de privacidad.
 
    Anotar además el host real de las URL de descarga de Meta, para fijar
    `meta_media_allowed_hosts`.
+
+**Partes 1 y 2 hechas el 2026-12-08** (`scripts/meta_sink.py`, fase 3 de
+`scripts/smoke_test.py`, la regla de origen en `services/meta/client.py` y su
+prueba en `test_meta_media.py`). Lo que se decidió al hacerlas:
+
+- **El host del sink no se agrega a `meta_media_allowed_hosts`**, como decía el
+  punto 1: el sink es `http` y la descarga exige `https`. En su lugar, el
+  cliente acepta además una URL **del mismo origen que `META_GRAPH_BASE_URL`**
+  (esquema, host y puerto): ahí el token ya viaja en cada llamada, así que no se
+  le da a nadie nuevo, y en producción ese origen es `https://graph.facebook.com`.
+- **El PDF sale de la imagen desplegada** (`tests/fixtures/sample_receipt.py`)
+  y no de una copia en `scripts/`: una sola fuente, sin datos reales.
+- **Cliente «Sin cliente» y tipo «No sé»**, como el ticket de prueba: el
+  borrador no se cuelga de un cliente real. Deja un borrador en la bandeja, con
+  el marcador en el pie de foto, que Finanzas descarta.
+- **`setup` espera a que el bot responda** por el proxy y muestra su log si no;
+  con `all`, `teardown` corre aunque `setup` falle.
+
+**No se pudo correr completa en local:** el bot de desarrollo no conecta a la
+base (la contraseña de `bot_role` en el Postgres de cgho-ops no coincide con la
+del `.env` del bot; es del entorno, no de esta orden). Se comprobó que `setup`
+lo detecta y que `teardown` deja todo como estaba. Correrla cuando el bot de
+desarrollo arranque, o en el servidor.
