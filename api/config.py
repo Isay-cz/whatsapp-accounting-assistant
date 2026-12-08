@@ -68,6 +68,16 @@ class Settings(BaseSettings):
     # mandar WhatsApp sin que nada fallara visiblemente.
     meta_graph_base_url: str = "https://graph.facebook.com"
 
+    # Archivos que mandan los trabajadores (comprobantes, orden M1). Los hosts a
+    # los que se les manda el token para bajarlos, separados por coma: **el host
+    # real se confirma con un mensaje de prueba** (pendiente, 2026-12-08); el de
+    # inicio es el que usa Meta para los medios de Cloud API.
+    meta_media_allowed_hosts: str = "lookaside.fbsbx.com"
+    # Igual que el tope del sistema de tickets (`FINANCE_ATTACHMENT_MAX_BYTES`).
+    media_max_bytes: int = 10 * 1024 * 1024
+    # Por trabajador y por hora: acota el costo del modelo y el disco del otro lado.
+    media_max_per_hour: int = 20
+
     # Sistema de tickets (CGHO Sistema de Tickets)
     internal_api_token: str = ""
     ticket_system_base_url: str = ""
@@ -85,6 +95,12 @@ class Settings(BaseSettings):
     # los mensajes de los clientes. Va aparte de `debug` para que prender uno
     # no vuelque conversaciones al log sin querer. Solo desarrollo.
     sql_echo: bool = False
+
+    @property
+    def media_allowed_hosts(self) -> frozenset[str]:
+        return frozenset(
+            h.strip().lower() for h in self.meta_media_allowed_hosts.split(",") if h.strip()
+        )
 
     @model_validator(mode="after")
     def _require_secrets(self) -> "Settings":
