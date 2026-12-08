@@ -548,7 +548,8 @@ Finanzas lo revisa y lo aprueba desde la web. El bot nunca registra dinero.
 
 Copia del de `cgho-ops`; si difieren, manda aquel.
 
-- `PUT /internal/finance/intake-files?filename=<nombre>`: cuerpo crudo →
+- `PUT /internal/finance/intake-files` (sin `?filename=`: el nombre va en el
+  borrador; cgho-ops lo quitó al hacer F1, 2026-12-08): cuerpo crudo →
   `{ "sha256", "size_bytes", "content_type" }`. `413` si pasa del tope, `422` si
   el tipo no se acepta.
 - `POST /internal/finance/intakes`: `source` (`"whatsapp"`), `external_ref` (el
@@ -556,7 +557,12 @@ Copia del de `cgho-ops`; si difieren, manda aquel.
   `kind_hint` (`cobro` / `pago` / `desconocido`), `file` (`sha256`, `filename`),
   `caption`, `extraction` →
   `{ "id", "intake_number", "possible_duplicate" }`. `201` si lo creó, `200` si
-  ya existía con ese `wamid`.
+  ya existía con ese `wamid` (de la misma persona; de otra, `422`).
+- **F1 de cgho-ops ya está hecha** (2026-12-08, en la rama `bandeja` de ese
+  repo, sin desplegar). Lo que la lectura traiga mal (monto, fecha, un valor
+  fuera de catálogo) el servidor lo guarda vacío con un aviso; una llave fuera
+  del contrato o un monto numérico es `422`. Contrato vigente en
+  `cgho-ops/docs/INTEGRACION-BOT-WHATSAPP.md`.
 
 Forma de `extraction`:
 
