@@ -48,3 +48,9 @@ def media_batch_lock_key(phone: str) -> str:
 
 def phone_from_media_batch_key(key: str) -> str:
     return key.removeprefix(f"{KEY_PREFIX}media_batch:")
+
+
+def media_batch_pending_key(phone: str) -> str:
+    """Cuántos archivos de este teléfono se están subiendo o leyendo todavía. No
+    empieza con `media_batch:` para que la recuperación no lo tome por una tanda."""
+    return f"{KEY_PREFIX}pending:media_batch:{phone}"

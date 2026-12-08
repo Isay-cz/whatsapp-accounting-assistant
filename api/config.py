@@ -19,6 +19,7 @@ REQUIRED_SETTINGS = (
 )
 # Valores de relleno que alguien deja "mientras tanto" y se quedan.
 PLACEHOLDER_VALUES = frozenset({"changeme", "placeholder", "xxx"})
+VISION_PROVIDERS = frozenset({"none", "anthropic"})
 
 
 def _is_unset(value: str) -> bool:
@@ -55,6 +56,14 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-v4-flash"
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_timeout_seconds: float = 15.0
+
+    # Lectura de comprobantes con un modelo de visión (orden M4). Apagada por
+    # default: prenderla manda la imagen a Anthropic, y eso pide la llave con
+    # facturación y el aviso de privacidad (plan de cgho-ops, §2.7).
+    vision_provider: str = "none"  # none | anthropic
+    anthropic_api_key: str = ""
+    vision_model: str = "claude-haiku-5-5"
+    vision_timeout_seconds: float = 30.0
 
     # WhatsApp Cloud API (Meta)
     meta_app_secret: str = ""
@@ -120,6 +129,17 @@ class Settings(BaseSettings):
                 "Faltan variables obligatorias (vacías o con un valor de relleno): "
                 + ", ".join(missing)
                 + ". El bot no arranca sin ellas; ver .env.example."
+            )
+        if self.vision_provider not in VISION_PROVIDERS:
+            raise ValueError(
+                f"VISION_PROVIDER no reconocido ({self.vision_provider!r}): "
+                + " o ".join(sorted(VISION_PROVIDERS))
+                + "."
+            )
+        if self.vision_provider == "anthropic" and _is_unset(self.anthropic_api_key):
+            raise ValueError(
+                "VISION_PROVIDER=anthropic sin ANTHROPIC_API_KEY. Pon la llave o deja "
+                "VISION_PROVIDER=none; ver .env.example."
             )
         if _is_unset(self.deepseek_api_key):
             # No detiene el arranque: sin llave la extracción degrada al título

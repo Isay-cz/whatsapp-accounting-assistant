@@ -26,7 +26,7 @@ from services.media import (
     record_media_intake,
     update_media_intake,
 )
-from services.llm import get_extractor
+from services.llm import get_extractor, get_receipt_extractor
 from services.meta import get_meta_client
 from services.ticket_system import get_ticket_system_client, worker_sync_loop
 
@@ -41,12 +41,14 @@ async def lifespan(app: FastAPI):
     ticket_system = get_ticket_system_client(settings)
     meta_client = get_meta_client(settings)
     # Comprobantes por WhatsApp (decisión #24): se reciben (M1), se suben en seguida
-    # (M2) y la conversación pregunta cliente y tipo por tanda (M3).
+    # (M2) y se leen con el modelo si VISION_PROVIDER lo prende (M4); la
+    # conversación pregunta cliente y tipo por tanda (M3).
     intake_submitter = IntakeSubmitter(
         ticket_system=ticket_system,
         meta=meta_client,
         worker_lookup=lookup_active_worker_by_phone,
         update_log=update_media_intake,
+        extractor=get_receipt_extractor(settings),
     )
     conversation_flow = ConversationFlow(
         redis=redis,

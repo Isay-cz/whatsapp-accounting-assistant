@@ -7,17 +7,23 @@ cliente y tipo) el borrador se crea en seguida, sin cliente y con tipo
 `desconocido`, que es lo mismo que el plan pide cuando nadie contesta: es un
 borrador y lo revisa Finanzas.
 
+**La lectura del modelo (M4)** corre a la par de la subida y viaja en el borrador
+como sugerencia; sin ella (apagada, XML, falla o rechazo) el borrador se crea
+igual, con `extraction` vacía.
+
 Cada paso deja su estatus en `media_intakes` (`uploaded`, `submitted`). Un fallo
 se registra con el texto del otro lado y se le avisa al trabajador; **no se
 reintenta solo** (mismo criterio que la decisión #21). Reintentar a mano es
 seguro: el borrador es único por `wamid` del otro lado.
 """
 
+import asyncio
 import logging
 import mimetypes
 from typing import Awaitable, Callable
 
 from models.orm import Worker
+from services.llm.vision import ReceiptExtractor
 from services.meta.client import MetaClient
 from services.ticket_system.client import IntakeError, TicketSystemClient
 
@@ -97,11 +103,13 @@ class IntakeSubmitter:
         meta: MetaClient,
         worker_lookup: WorkerLookup,
         update_log: LogUpdater,
+        extractor: ReceiptExtractor | None = None,
     ):
         self._ticket_system = ticket_system
         self._meta = meta
         self._worker_lookup = worker_lookup
         self._update_log = update_log
+        self._extractor = extractor
 
     async def upload(self, phone: str, received: ReceivedMedia) -> dict | None:
         """Sube el archivo. Regresa lo que la tanda guarda para crear el borrador
@@ -114,22 +122,31 @@ class IntakeSubmitter:
                             status="failed", error="trabajador sin external_user_id")
             await self._meta.send_text(phone, NO_EXTERNAL_USER_TEXT)
             return None
-        try:
-            stored = await self._ticket_system.upload_intake_file(received.content)
-        except IntakeError as exc:
-            logger.warning("No se pudo subir el comprobante %s: %s", received.message.wamid, exc)
+        # Subir y leer a la vez: la lectura tarda segundos y nunca lanza.
+        stored, extraction = await asyncio.gather(
+            self._ticket_system.upload_intake_file(received.content),
+            self._read(received),
+            return_exceptions=True,
+        )
+        if isinstance(extraction, BaseException):
+            extraction = None
+        if isinstance(stored, IntakeError):
+            logger.warning("No se pudo subir el comprobante %s: %s", received.message.wamid, stored)
             await self._log(received.intake_log_id, received.message.wamid,
-                            status="failed", error=exc.detail)
+                            status="failed", error=stored.detail)
             await self._meta.send_text(phone, SUBMIT_FAILED_TEXT)
             return None
-        await self._log(received.intake_log_id, received.message.wamid, status="uploaded")
+        if isinstance(stored, BaseException):
+            raise stored
+        await self._log(received.intake_log_id, received.message.wamid,
+                        status="uploaded", extraction=extraction)
         return {
             "log_id": str(received.intake_log_id) if received.intake_log_id else None,
             "wamid": received.message.wamid,
             "sha256": stored.sha256,
             "filename": filename_for(received),
             "caption": received.message.caption,
-            "extraction": None,
+            "extraction": extraction,
             "external_user_id": str(worker.external_user_id),
         }
 
@@ -186,6 +203,17 @@ class IntakeSubmitter:
         item = await self.upload(phone, received)
         if item is not None:
             await self.create_drafts(phone, [item])
+
+    async def _read(self, received: ReceivedMedia) -> dict | None:
+        """La lectura del modelo, o `None`. El extractor nunca lanza; esto es por si
+        acaso: una lectura jamás tumba el envío."""
+        if self._extractor is None:
+            return None
+        try:
+            return await self._extractor.extract(received.content, received.mime_type)
+        except Exception:
+            logger.exception("El extractor de comprobantes lanzó para %s", received.message.wamid)
+            return None
 
     async def _log(self, log_id, wamid: str, **values) -> None:
         """La bitácora nunca tumba el flujo (decisión #20)."""

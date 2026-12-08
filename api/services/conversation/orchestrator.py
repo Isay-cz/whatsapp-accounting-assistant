@@ -568,15 +568,20 @@ class ConversationFlow:
     # -- Comprobantes (orden M3) -----------------------------------------------
 
     async def on_media_received(self, phone: str, received: ReceivedMedia) -> None:
-        """Un comprobante ya bajado (M1): se sube en seguida (M2) y entra a la tanda
-        del trabajador. La pregunta se hace al cerrar la tanda."""
+        """Un comprobante ya bajado (M1): se sube y se lee en seguida (M2, M4) y
+        entra a la tanda del trabajador. La pregunta se hace al cerrar la tanda."""
         if self._intakes is None:
             return
-        item = await self._intakes.upload(phone, received)
-        if item is None:
-            return  # no se pudo subir: ya se avisó
         ttl = self._settings.media_batch_seconds
-        await media_batch.push_item(self._redis, phone, item, ttl)
+        # Mientras se sube y se lee (M4), la tanda en curso no cierra sin él.
+        await media_batch.mark_pending(self._redis, phone)
+        try:
+            item = await self._intakes.upload(phone, received)
+            if item is None:
+                return  # no se pudo subir: ya se avisó
+            await media_batch.push_item(self._redis, phone, item, ttl)
+        finally:
+            await media_batch.unmark_pending(self._redis, phone)
         await media_batch.spawn_watcher_if_needed(
             self._redis, phone, ttl, self.on_media_batch_close, self.session_in_progress
         )

@@ -84,7 +84,7 @@ def _worker(external_user_id=USER_ID) -> Worker:
     )
 
 
-def _submitter(meta, *, worker=None, update_log=None) -> IntakeSubmitter:
+def _submitter(meta, *, worker=None, update_log=None, extractor=None) -> IntakeSubmitter:
     async def lookup(phone):
         return worker if worker is not None else _worker()
 
@@ -93,6 +93,7 @@ def _submitter(meta, *, worker=None, update_log=None) -> IntakeSubmitter:
         meta=meta,
         worker_lookup=lookup,
         update_log=update_log or AsyncMock(),
+        extractor=extractor,
     )
 
 
@@ -376,3 +377,76 @@ async def test_un_archivo_que_falla_no_detiene_a_los_demas(httpx_mock):
         "Enviado a Finanzas para verificación (C-31). No pude enviar 1 comprobante a Finanzas; "
         "mándalo otra vez o avisa a un administrador."
     ]
+
+
+# -- Con la lectura del modelo (M4) -------------------------------------------------------
+
+EXTRACTION = {
+    "schema_version": 1,
+    "document_type": "transferencia",
+    "amount": "1234.50",
+    "date": "2026-12-01",
+    "concept": None,
+    "reference": "EJEMPLO123",
+    "counterparty": None,
+    "direction_hint": None,
+    "confidence": {"amount": "alta", "date": "alta"},
+    "warnings": [],
+    "extractor": {"provider": "anthropic", "model": "claude-haiku-5-5", "method": "vision"},
+}
+
+
+class FakeExtractor:
+    """Como se inyecta el de DeepSeek en las pruebas de tickets."""
+
+    def __init__(self, result=None, error: Exception | None = None):
+        self.result = result
+        self.error = error
+        self.calls: list[str] = []
+
+    async def extract(self, content, media_type):
+        self.calls.append(media_type)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+async def test_la_lectura_viaja_en_el_borrador(httpx_mock):
+    httpx_mock.add_response(url=UPLOAD_URL, method="PUT", json=STORED)
+    httpx_mock.add_response(url=CREATE_URL, method="POST", status_code=201, json=CREATED)
+    update_log = AsyncMock()
+    extractor = FakeExtractor(EXTRACTION)
+
+    await _submitter(SpyMeta(), update_log=update_log, extractor=extractor).submit(
+        "16315551181", _received()
+    )
+
+    assert extractor.calls == ["image/jpeg"]
+    body = json.loads(httpx_mock.get_requests()[1].content)
+    assert body["extraction"] == EXTRACTION
+    assert body["client_id"] is None  # la lectura nunca escoge cliente ni tipo
+    assert body["kind_hint"] == "desconocido"
+    assert update_log.await_args_list[0].kwargs["extraction"] == EXTRACTION
+
+
+async def test_si_el_extractor_lanza_el_borrador_se_crea_sin_lectura(httpx_mock):
+    httpx_mock.add_response(url=UPLOAD_URL, method="PUT", json=STORED)
+    httpx_mock.add_response(url=CREATE_URL, method="POST", status_code=201, json=CREATED)
+    meta = SpyMeta()
+
+    await _submitter(meta, extractor=FakeExtractor(error=RuntimeError("se cayó"))).submit(
+        "16315551181", _received()
+    )
+
+    assert json.loads(httpx_mock.get_requests()[1].content)["extraction"] is None
+    assert meta.sent == [submitted_text("C-31", False)]
+
+
+async def test_sin_persona_del_otro_lado_no_se_lee(httpx_mock):
+    extractor = FakeExtractor(EXTRACTION)
+
+    await _submitter(SpyMeta(), worker=_worker(external_user_id=None), extractor=extractor).submit(
+        "16315551181", _received()
+    )
+
+    assert extractor.calls == []  # no se paga una lectura que no va a ningún lado

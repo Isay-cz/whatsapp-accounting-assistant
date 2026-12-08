@@ -220,6 +220,47 @@ async def test_mas_de_diez_se_vuelven_dos_tandas(redis_client, monkeypatch):
     assert closed == [10, 2]
 
 
+async def test_una_foto_que_tarda_en_leerse_entra_a_la_misma_tanda(redis_client, monkeypatch):
+    """M4: la lectura tarda segundos. Si una de tres fotos reenviadas juntas tarda
+    más que la ventana de la tanda, la tanda la espera: una sola pregunta."""
+    monkeypatch.setattr(media_batch, "HOLD_SECONDS", 0.3)
+    flow, meta, ticket_system, intakes = make_flow(redis_client)
+    phone = "16315551311"
+    fast, slow = _item(1), _item(2)
+    release = asyncio.Event()
+
+    async def upload(phone, received):
+        if received == "lenta":
+            await release.wait()
+            return slow
+        return fast
+
+    intakes.upload.side_effect = upload
+    slow_task = asyncio.create_task(flow.on_media_received(phone, "lenta"))
+    await flow.on_media_received(phone, "rápida")
+
+    await asyncio.sleep(1.8)  # la ventana (1 s) ya pasó: sin la lenta habría cerrado
+    assert meta.send_text.await_count == 0
+    release.set()
+    await slow_task
+
+    await wait_for(lambda: meta.send_text.await_count == 1, message="no preguntó")
+    assert _texts(meta) == ["Recibí 2 comprobantes. ¿De qué cliente son? Escribe el nombre."]
+    assert await redis_client.exists("bot:pending:media_batch:16315551311") == 0
+
+
+async def test_si_la_subida_falla_no_deja_la_tanda_esperando(redis_client):
+    flow, meta, ticket_system, intakes = make_flow(redis_client)
+    intakes.upload.side_effect = RuntimeError("se cayó")
+
+    try:
+        await flow.on_media_received("16315551312", object())
+    except RuntimeError:
+        pass
+
+    assert await redis_client.exists("bot:pending:media_batch:16315551312") == 0
+
+
 async def test_un_comprobante_espera_a_que_termine_el_ticket_en_curso(redis_client, monkeypatch):
     """Con una sesión de ticket activa, la tanda espera; al crearse el ticket, se
     pregunta por los comprobantes."""

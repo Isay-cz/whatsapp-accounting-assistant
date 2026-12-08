@@ -11,6 +11,9 @@ el borrador (`IntakeSubmitter.upload`), nunca el archivo: ese ya se subió.
 - **Con otra conversación en curso** (`hold`), el cierre se pospone cada 15 s hasta
   5 minutos; después cierra igual y quien la recibe decide (M3: crea los borradores
   sin preguntar, para no perder nada).
+- **Con un archivo del mismo teléfono todavía subiéndose o leyéndose** (M4: la
+  lectura tarda segundos), el cierre se pospone igual: tres fotos reenviadas
+  juntas siguen siendo una sola pregunta aunque una tarde más en leerse.
 """
 
 import asyncio
@@ -27,6 +30,7 @@ from services.buffer.keys import (
     media_batch_key,
     media_batch_lock_key,
     media_batch_marker_key,
+    media_batch_pending_key,
     phone_from_media_batch_key,
 )
 
@@ -36,6 +40,8 @@ BATCH_MAX = 10
 HOLD_SECONDS = 15
 MAX_HOLDS = 20  # 5 minutos
 _STORAGE_SAFETY_MARGIN_SECONDS = 30
+# Por si el proceso muere con un archivo a medias: el contador no se queda pegado.
+PENDING_TTL_SECONDS = 120
 
 OnBatchClose = Callable[[str, list[dict]], Awaitable[None]]
 HoldClose = Callable[[str], Awaitable[bool]]
@@ -50,6 +56,24 @@ async def push_item(redis: Redis, phone: str, item: dict, ttl_seconds: int) -> N
     keep = ttl_seconds + _STORAGE_SAFETY_MARGIN_SECONDS + math.ceil(HOLD_SECONDS * MAX_HOLDS)
     await redis.expire(key, keep)
     await redis.set(media_batch_marker_key(phone), "1", ex=ttl_seconds)
+
+
+async def mark_pending(redis: Redis, phone: str) -> None:
+    """Un archivo empezó a subirse y leerse: la tanda no cierra hasta que entre."""
+    key = media_batch_pending_key(phone)
+    await redis.incr(key)
+    await redis.expire(key, PENDING_TTL_SECONDS)
+
+
+async def unmark_pending(redis: Redis, phone: str) -> None:
+    key = media_batch_pending_key(phone)
+    if await redis.decr(key) <= 0:
+        await redis.delete(key)
+
+
+async def has_pending(redis: Redis, phone: str) -> bool:
+    value = await redis.get(media_batch_pending_key(phone))
+    return value is not None and int(value) > 0
 
 
 async def spawn_watcher_if_needed(
@@ -77,7 +101,7 @@ async def _watch(
                 wait = remaining_ms / 1000
                 await redis.expire(lock, int(wait) + 5)
                 continue
-            if holds < MAX_HOLDS and await hold(phone):
+            if holds < MAX_HOLDS and (await has_pending(redis, phone) or await hold(phone)):
                 holds += 1
                 hold_ms = int(HOLD_SECONDS * 1000)
                 await redis.set(marker, "1", px=hold_ms)
