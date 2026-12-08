@@ -75,7 +75,7 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | B12 | Dependencias: Dependabot y foto del contrato | 🟡 | O8 de cgho-ops | Pendiente |
 | B13 | Imagen sin root | 🟡 | B3 | Pendiente |
 | M1 | Recibir medios: webhook, descarga de Meta y bitácora | 🟡 | B1, B7 | Hecha (2026-12-08); falta confirmar con el teléfono el host de descarga y la forma del SHA |
-| M2 | Subir el archivo y crear el borrador en el sistema de tickets | 🟡 | M1, F1 de cgho-ops | Pendiente |
+| M2 | Subir el archivo y crear el borrador en el sistema de tickets | 🟡 | M1, F1 de cgho-ops | Hecha (2026-12-08) |
 | M3 | Conversación: cliente y tipo | 🟡 | M2 | Pendiente |
 | M4 | Extracción con Claude Haiku | 🟡 | M2 | Pendiente |
 | M5 | Prueba de humo con medios y con el teléfono real | 🟡 | M3, M4 | Pendiente |
@@ -84,7 +84,7 @@ Orden sugerido: B1, B2, B4, B6, B9, B10 (rápidas) → B3 → B5 → B7 → B8 �
 M1…M5 → B12, B13.
 
 **Estado al 2026-12-08.** Hechas las rápidas, B3, B5 (con la O3 de
-cgho-ops, también hecha), B7, B8 y M1; sigue M2 (la F1 de cgho-ops ya está). Lo que cada orden hecha dejó para verificar con el servidor o el
+cgho-ops, también hecha), B7, B8, M1 y M2; sigue M3 (la conversación). Lo que cada orden hecha dejó para verificar con el servidor o el
 teléfono está en su apartado («Verificación humana»), y junto:
 
 1. Revisar el `.env` del servidor contra `.env.example` **antes** de desplegar:
@@ -660,6 +660,10 @@ pruebas en `test_media_receiver.py`, `test_meta_media.py` y
 **Verificación humana pendiente (teléfono, 2026-12-09):** mandar una foto y un
 PDF al número de pruebas y confirmar en el log o en `media_intakes` el host de
 la URL de descarga (para `META_MEDIA_ALLOWED_HOSTS`) y la forma del `sha256`.
+Con M2, si todo pasa, el comprobante aparece en la bandeja de Finanzas como
+`C-N`. **Ojo:** la prueba va contra el bot al que apunta el webhook de Meta; el
+`.env` del bot de desarrollo en esta máquina tiene vacíos los cuatro secretos
+de Meta (con B1 no arranca así), así que ahí no sirve.
 
 #### M2 — Subir y crear el borrador 🟡
 
@@ -671,6 +675,28 @@ que la decisión #21).
 
 **Pruebas.** Con `pytest-httpx`: forma exacta de las dos peticiones (cabecera
 del token, cuerpo crudo, JSON). `422` del servidor → `failed` y aviso.
+
+**Hecha el 2026-12-08** (`services/media/submitter.py`, `upload_intake_file` y
+`create_intake` en `services/ticket_system/client.py`, pruebas en
+`test_intake_submitter.py`). Lo que se decidió al hacerla:
+
+- **El archivo se sube en cuanto se baja**, antes de preguntar nada: así no se
+  queda en memoria mientras se espera al trabajador; M3 solo necesitará el
+  `sha256` y el nombre para crear el borrador al final.
+- **Hasta que exista M3, el borrador se crea en seguida**, sin cliente y como
+  `desconocido` (lo que el plan pide cuando nadie contesta), y se confirma
+  con su número. Con eso la foto ya llega completa a la bandeja; M3 inserta las
+  preguntas antes de crear.
+- **Una foto no trae nombre**: se le pone `whatsapp-<sha>.jpg`; un documento
+  conserva el suyo (el otro lado lo limpia y le corrige la extensión).
+- Sin `external_user_id` no se sube nada: `failed` y el mismo aviso que en
+  tickets (decisión #14).
+- **Probado contra el cgho-ops de desarrollo** desde el contenedor del bot:
+  subir, crear y repetir la creación devuelven el mismo borrador.
+- Un intento que se cae entre bajar y crear se queda en `received` o
+  `uploaded`: el reproceso de B7 no lo repite (ya está en la bitácora), y con
+  el `media_id` se puede reintentar a mano mientras Meta conserve el archivo
+  (30 días).
 
 #### M3 — Conversación 🟡
 
