@@ -74,7 +74,7 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | B11 | Documentación al día | 🟢 | — | **Hecha (2026-11-12)** |
 | B12 | Dependencias: Dependabot y foto del contrato | 🟡 | O8 de cgho-ops | Pendiente |
 | B13 | Imagen sin root | 🟡 | B3 | Pendiente |
-| M1 | Recibir medios: webhook, descarga de Meta y bitácora | 🟡 | B1, B7 | Pendiente |
+| M1 | Recibir medios: webhook, descarga de Meta y bitácora | 🟡 | B1, B7 | Hecha (2026-12-08); falta confirmar con el teléfono el host de descarga y la forma del SHA |
 | M2 | Subir el archivo y crear el borrador en el sistema de tickets | 🟡 | M1, F1 de cgho-ops | Pendiente |
 | M3 | Conversación: cliente y tipo | 🟡 | M2 | Pendiente |
 | M4 | Extracción con Claude Haiku | 🟡 | M2 | Pendiente |
@@ -84,8 +84,7 @@ Orden sugerido: B1, B2, B4, B6, B9, B10 (rápidas) → B3 → B5 → B7 → B8 �
 M1…M5 → B12, B13.
 
 **Estado al 2026-12-08.** Hechas las rápidas, B3, B5 (con la O3 de
-cgho-ops, también hecha), B7 y B8; sigue M1 (que además necesita la F1 de
-cgho-ops para M2). Lo que cada orden hecha dejó para verificar con el servidor o el
+cgho-ops, también hecha), B7, B8 y M1; sigue M2 (la F1 de cgho-ops ya está). Lo que cada orden hecha dejó para verificar con el servidor o el
 teléfono está en su apartado («Verificación humana»), y junto:
 
 1. Revisar el `.env` del servidor contra `.env.example` **antes** de desplegar:
@@ -636,6 +635,31 @@ se manda el token. Archivo más grande que el tope → se corta. SHA distinto �
 `failed`. Reintento de Meta con el mismo `wamid` → un solo intento.
 
 **No hacer.** No escribir el archivo a disco ni guardarlo en `bot_db`.
+
+**Hecha el 2026-12-08** (decisión #24; `services/media/`, migración
+`a8c41e9d2b67`, `get_media_info` y `download_media` en `services/meta/client.py`,
+pruebas en `test_media_receiver.py`, `test_meta_media.py` y
+`test_webhook_dispatcher.py`). Lo que se decidió al hacerla:
+
+- **Las revisiones van de la más barata a la más cara**: ya atendido, límite
+  por hora, tipo del mensaje, datos en Meta (tipo y tamaño antes de bajar) y
+  la descarga. Lo que se va a rechazar no le pide nada a Meta.
+- **Stickers, audios y videos también pasan por el receptor**, para
+  contestarle al trabajador qué se acepta: Meta manda el sticker como tipo
+  `sticker`, no como `image`, así que la revisión por tipo de mensaje no lo
+  habría visto.
+- **El límite por hora avisa una sola vez** (al pasarlo); lo demás se registra
+  como `rejected` sin contestar, para no responder foto por foto.
+- **El SHA-256 de Meta se acepta en hexadecimal o en base64**: los ejemplos
+  de Meta traen las dos formas. Sin el dato no hay contra qué comparar y vale el
+  que calcula el sistema de tickets al guardar.
+- La fila se escribe al final del intento con su estatus (`received`,
+  `rejected` o `failed`); M2 la actualiza. `received` aún no le contesta al
+  trabajador: eso es M3.
+
+**Verificación humana pendiente (teléfono, 2026-12-09):** mandar una foto y un
+PDF al número de pruebas y confirmar en el log o en `media_intakes` el host de
+la URL de descarga (para `META_MEDIA_ALLOWED_HOSTS`) y la forma del `sha256`.
 
 #### M2 — Subir y crear el borrador 🟡
 
