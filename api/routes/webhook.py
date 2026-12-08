@@ -74,6 +74,8 @@ async def receive_webhook(
 
     payload = await request.json()
     conversation_flow: ConversationFlow = request.app.state.conversation_flow
+    # Puede no estar en pruebas que solo arman el flujo de tickets.
+    media_receiver = getattr(request.app.state, "media_receiver", None)
     alert_notifier: AlertNotifier = request.app.state.alert_notifier
 
     # Nunca asumir longitud 1 — en producción `entry` y `changes` a veces
@@ -82,7 +84,9 @@ async def receive_webhook(
         for change in entry.get("changes", []) or []:
             field = change.get("field")
             value = change.get("value", {}) or {}
-            await _dispatch_field(field, value, db, conversation_flow, alert_notifier, background_tasks)
+            await _dispatch_field(
+                field, value, db, conversation_flow, media_receiver, alert_notifier, background_tasks
+            )
 
     # Responder 200 rápido siempre — el trabajo pesado ya quedó en background tasks.
     return PlainTextResponse("", status_code=200)
@@ -93,11 +97,12 @@ async def _dispatch_field(
     value: dict,
     db: AsyncSession,
     conversation_flow: ConversationFlow,
+    media_receiver,
     alert_notifier: AlertNotifier,
     background_tasks: BackgroundTasks,
 ) -> None:
     if field == "messages":
-        await _handle_messages(value, db, conversation_flow, background_tasks)
+        await _handle_messages(value, db, conversation_flow, media_receiver, background_tasks)
     # Las alertas salen en segundo plano, como el resto del trabajo que sale a
     # la red: avisar no puede retrasar el 200 a Meta (decisión #11).
     elif field == "account_update":
@@ -122,6 +127,7 @@ async def _handle_messages(
     value: dict,
     db: AsyncSession,
     conversation_flow: ConversationFlow,
+    media_receiver,
     background_tasks: BackgroundTasks,
 ) -> None:
     for message in value.get("messages", []) or []:
@@ -161,7 +167,9 @@ async def _handle_messages(
 
         # La fila queda sin `processed_at` hasta que `process_message`
         # termina: si el proceso cae antes, el arranque la reprocesa.
-        background_tasks.add_task(process_message, from_number, message, conversation_flow)
+        background_tasks.add_task(
+            process_message, from_number, message, conversation_flow, media_receiver
+        )
 
 
 def _handle_quality_update(

@@ -111,3 +111,51 @@ class TicketCreation(Base):
 
     worker: Mapped["Worker"] = relationship()
     raw_messages: Mapped[list["RawMessage"]] = relationship(back_populates="ticket_creation")
+
+
+class MediaIntake(Base):
+    """
+    Bitácora de los comprobantes que llegan por WhatsApp (orden M1): una fila por
+    mensaje de imagen o documento, con el mismo criterio que `ticket_creations`
+    (decisión #20). Es auditoría de lo que pasó con el archivo, no un espejo del
+    borrador del sistema de tickets: si Finanzas lo aprueba o lo descarta, esta
+    tabla no se entera.
+
+    **No guarda el archivo** (decisión I9 del plan): va en memoria de Meta al
+    sistema de tickets. `media_id` es el de Meta, que conserva el archivo 30
+    días: permite reintentar a mano.
+
+    `status`: `received` (se bajó y pasó las revisiones), `uploaded` y
+    `submitted` (M2: subido y borrador creado del otro lado), `failed` (no se
+    pudo bajar o subir) y `rejected` (tipo, tamaño o límite por hora).
+
+    `client_id`, `kind_hint`, `extraction`, `external_intake_id` e
+    `intake_number` los llenan M2–M4. `sha256` y `size_bytes` son los del
+    archivo bajado, no los que dijo Meta.
+    """
+    __tablename__ = "media_intakes"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    worker_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workers.id"), nullable=False)
+    # Un mensaje, un intento: un reintento de Meta o el reproceso al arrancar no
+    # vuelven a bajar el archivo.
+    raw_message_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("raw_messages.id"), unique=True, nullable=False
+    )
+    media_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    mime_type: Mapped[str | None] = mapped_column(String(100))
+    sha256: Mapped[str | None] = mapped_column(String(64))
+    size_bytes: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    extraction: Mapped[dict | None] = mapped_column(JSONB)
+    client_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    kind_hint: Mapped[str | None] = mapped_column(String(20))
+    external_intake_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    intake_number: Mapped[int | None] = mapped_column(Integer)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()"), nullable=False
+    )
+
+    worker: Mapped["Worker"] = relationship()
+    raw_message: Mapped["RawMessage"] = relationship()

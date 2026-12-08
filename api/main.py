@@ -18,6 +18,7 @@ from services.conversation import (
     record_ticket_creation,
 )
 from services.inbox import reprocess_pending
+from services.media import MediaReceiver, media_already_handled, record_media_intake
 from services.llm import get_extractor
 from services.meta import get_meta_client
 from services.ticket_system import get_ticket_system_client, worker_sync_loop
@@ -40,8 +41,16 @@ async def lifespan(app: FastAPI):
         worker_lookup=lookup_active_worker_by_phone,
         record_creation=record_ticket_creation,
     )
+    media_receiver = MediaReceiver(
+        redis=redis,
+        settings=settings,
+        meta=get_meta_client(settings),
+        already_handled=media_already_handled,
+        record=record_media_intake,
+    )
     app.state.redis = redis
     app.state.conversation_flow = conversation_flow
+    app.state.media_receiver = media_receiver
     app.state.alert_notifier = get_alert_notifier(settings)
 
     # Re-levanta watchers de buffers/sesiones que quedaron a medias por un
@@ -66,7 +75,7 @@ async def lifespan(app: FastAPI):
     # entrado al buffer se repite ahí, y el bloque lo quita al cerrar. Nunca
     # detiene el arranque: con la base caída, /health ya lo dirá.
     try:
-        reprocessed = await reprocess_pending(conversation_flow)
+        reprocessed = await reprocess_pending(conversation_flow, media_receiver)
         logger.info("Mensajes sin procesar recuperados al iniciar: %s", reprocessed)
     except Exception:
         logger.exception("No se pudieron revisar los mensajes sin procesar al iniciar")

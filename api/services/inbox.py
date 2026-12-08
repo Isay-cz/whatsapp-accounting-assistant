@@ -17,6 +17,7 @@ from database import AsyncSessionLocal
 from models.orm import RawMessage
 from models.schemas import InteractiveReply
 from services.conversation import ConversationFlow
+from services.media import MEDIA_KINDS, MediaReceiver
 
 logger = logging.getLogger(__name__)
 
@@ -42,10 +43,18 @@ def message_body(message: dict) -> str:
     if msg_type == "interactive":
         reply = parse_interactive_reply(message)
         return reply.title if reply else ""
+    if msg_type in ("image", "document"):
+        # El pie de foto: lo que el trabajador escribió con el comprobante (M1).
+        return (message.get(msg_type) or {}).get("caption") or ""
     return ""
 
 
-async def _handle(phone: str, message: dict, conversation_flow: ConversationFlow) -> None:
+async def _handle(
+    phone: str,
+    message: dict,
+    conversation_flow: ConversationFlow,
+    media_receiver: MediaReceiver | None,
+) -> None:
     msg_type = message.get("type")
     if msg_type == "text":
         text = message.get("text", {}).get("body", "").strip()
@@ -59,6 +68,10 @@ async def _handle(phone: str, message: dict, conversation_flow: ConversationFlow
         reply = parse_interactive_reply(message)
         if reply:
             await conversation_flow.handle_interactive_reply(phone, reply.id)
+    elif msg_type in MEDIA_KINDS and media_receiver is not None:
+        # Un comprobante (orden M1): se revisa y se baja en memoria. Subirlo y
+        # preguntar cliente y tipo son M2 y M3.
+        await media_receiver.handle(phone, message)
     else:
         logger.info("Tipo de mensaje sin manejar: %s", msg_type)
 
@@ -73,14 +86,19 @@ async def mark_processed(wamid: str) -> None:
         await db.commit()
 
 
-async def process_message(phone: str, message: dict, conversation_flow: ConversationFlow) -> None:
+async def process_message(
+    phone: str,
+    message: dict,
+    conversation_flow: ConversationFlow,
+    media_receiver: MediaReceiver | None = None,
+) -> None:
     """Trabajo pesado (LLM, llamadas al sistema de tickets) fuera del ciclo
     request/response del webhook.
 
     Si el manejo lanza, la fila se queda sin `processed_at` y el siguiente
     arranque la reintenta. Si lo que falla es marcarla, se loguea: el mensaje
     ya se atendió, y el bloque del buffer quita un `wamid` repetido."""
-    await _handle(phone, message, conversation_flow)
+    await _handle(phone, message, conversation_flow, media_receiver)
     wamid = message.get("id")
     if not wamid:
         return
@@ -90,7 +108,9 @@ async def process_message(phone: str, message: dict, conversation_flow: Conversa
         logger.exception("No se pudo marcar como procesado el mensaje %s", wamid)
 
 
-async def reprocess_pending(conversation_flow: ConversationFlow) -> int:
+async def reprocess_pending(
+    conversation_flow: ConversationFlow, media_receiver: MediaReceiver | None = None
+) -> int:
     """Al arrancar, después de recuperar los vigilantes: procesa en orden de
     llegada los mensajes de la última hora que se guardaron y no se
     procesaron. Nunca tumba el arranque: un error se loguea y se sigue con el
@@ -131,7 +151,7 @@ async def reprocess_pending(conversation_flow: ConversationFlow) -> int:
             logger.warning("Mensaje %s sin remitente en su payload; no se reprocesa", wamid)
             continue
         try:
-            await process_message(phone, payload, conversation_flow)
+            await process_message(phone, payload, conversation_flow, media_receiver)
             reprocessed += 1
         except Exception:
             logger.exception("No se pudo reprocesar el mensaje %s", wamid)
