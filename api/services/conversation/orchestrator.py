@@ -17,6 +17,9 @@ from models.schemas import (
 from services.buffer import message_buffer, session
 from services.buffer.keys import finish_lock_key
 from services.llm.base import LLMExtractor
+from services.media import batch as media_batch
+from services.media.receiver import ReceivedMedia
+from services.media.submitter import IntakeSubmitter
 from services.meta import LIST_ROW_DESCRIPTION_MAX, LIST_ROW_TITLE_MAX, MetaClient, truncate
 from services.ticket_system import TicketSystemClient
 
@@ -32,6 +35,58 @@ STEP_AWAITING_PRIORITY = "awaiting_priority"
 STEP_AWAITING_RETRY = "awaiting_retry"
 # Pasos en los que un toque de prioridad crea el ticket.
 _PRIORITY_STEPS = frozenset({STEP_AWAITING_PRIORITY, STEP_AWAITING_RETRY})
+
+# Qué es la sesión (orden M3): un bloque de texto que será ticket, o una tanda de
+# comprobantes que serán borradores de la bandeja de Finanzas. Una sesión sin
+# `kind` (escrita antes de M3) es de tickets. La pregunta de cliente es la misma;
+# después del cliente, un ticket pide prioridad y una tanda, el tipo.
+SESSION_TICKET = "ticket"
+SESSION_INTAKE = "intake"
+STEP_AWAITING_KIND = "awaiting_kind"
+
+# Los ids son los valores de `kind_hint` del contrato; los títulos caben en 20.
+KIND_OPTIONS = [
+    {"id": "cobro", "title": "Cobro a cliente"},
+    {"id": "pago", "title": "Pago o gasto"},
+    {"id": "desconocido", "title": "No sé"},
+]
+VALID_KINDS = frozenset(option["id"] for option in KIND_OPTIONS)
+DEFAULT_KIND = "desconocido"
+ASK_KIND_TEXT = "¿Es un cobro a un cliente o un pago o gasto del despacho?"
+
+_DOCUMENT_TYPES = {
+    "transferencia": "Transferencia",
+    "deposito": "Depósito",
+    "ticket_compra": "Ticket de compra",
+    "factura": "Factura",
+}
+
+
+def _receipt_summary(extraction: dict | None) -> str:
+    """«Transferencia · $12,500.00 · 05/11/2026», de lo que leyó el modelo (M4)."""
+    if not extraction:
+        return ""
+    parts = []
+    kind = _DOCUMENT_TYPES.get(extraction.get("document_type") or "")
+    if kind:
+        parts.append(kind)
+    amount = extraction.get("amount")
+    if amount:
+        whole, _, cents = str(amount).partition(".")
+        parts.append(f"${int(whole):,}.{(cents or '00')[:2]}" if whole.isdigit() else str(amount))
+    day = extraction.get("date")
+    if day and len(day) == 10:
+        parts.append(f"{day[8:10]}/{day[5:7]}/{day[0:4]}")
+    return " · ".join(parts)
+
+
+def received_text(items: list[dict]) -> str:
+    """Lo primero que se le contesta al trabajador por una tanda."""
+    if len(items) == 1:
+        summary = _receipt_summary(items[0].get("extraction"))
+        head = f"Recibí 1 comprobante: {summary}." if summary else "Recibí 1 comprobante."
+        return f"{head} ¿De qué cliente es? Escribe el nombre."
+    return f"Recibí {len(items)} comprobantes. ¿De qué cliente son? Escribe el nombre."
 
 PRIORITY_OPTIONS = [
     {"id": Priority.alta.value, "title": "Alta"},
@@ -133,6 +188,7 @@ class ConversationFlow:
         ticket_system: TicketSystemClient,
         worker_lookup: WorkerLookup,
         record_creation: CreationRecorder,
+        intakes: IntakeSubmitter | None = None,
     ):
         self._redis = redis
         self._settings = settings
@@ -141,6 +197,8 @@ class ConversationFlow:
         self._ticket_system = ticket_system
         self._worker_lookup = worker_lookup
         self._record_creation = record_creation
+        # Los comprobantes (M2, M3). Sin él (pruebas de tickets), no hay tandas.
+        self._intakes = intakes
 
     @property
     def step_timeout_handlers(self) -> dict[str, session.OnTimeout]:
@@ -148,6 +206,7 @@ class ConversationFlow:
             STEP_AWAITING_CLIENT: self._on_client_timeout,
             STEP_AWAITING_PRIORITY: self._on_priority_timeout,
             STEP_AWAITING_RETRY: self._on_retry_timeout,
+            STEP_AWAITING_KIND: self._on_kind_timeout,
         }
 
     async def session_in_progress(self, phone: str) -> bool:
@@ -201,7 +260,12 @@ class ConversationFlow:
                     reply_id,
                 )
                 return
-            await self._ask_priority(phone, state, client_id=client_id)
+            await self._after_client(phone, state, client_id)
+        elif step == STEP_AWAITING_KIND:
+            if reply_id not in VALID_KINDS:
+                logger.info("Respuesta ignorada para %s: %r no es un tipo", phone, reply_id)
+                return
+            await self._finish_intake(phone, state, kind=reply_id)
         elif step in _PRIORITY_STEPS:
             if reply_id not in VALID_PRIORITIES:
                 logger.info(
@@ -227,6 +291,7 @@ class ConversationFlow:
         bodies = [m.body for m in messages]
         result = await self._llm.extract_title(bodies)
         state: dict[str, Any] = {
+            "kind": SESSION_TICKET,
             "step": STEP_AWAITING_CLIENT,
             "title": result.title,
             "entities": result.entities.model_dump(mode="json") if result.entities else None,
@@ -279,6 +344,11 @@ class ConversationFlow:
                 previous.get("step"),
             )
             await session.clear_session(self._redis, phone)
+            if previous.get("kind") == SESSION_INTAKE:
+                # Una tanda de comprobantes no se pierde: sus borradores se crean
+                # con lo que ya se haya contestado (M3).
+                await self._submit_intake(phone, previous, previous.get("client_id"), DEFAULT_KIND)
+                return
             # Si ya había fallado, su intento ya está en la bitácora.
             if previous.get("step") != STEP_AWAITING_RETRY:
                 await self._log(
@@ -305,7 +375,7 @@ class ConversationFlow:
         if not results:
             # Sin coincidencias no hay nada que escoger: una lista con solo
             # "Sin cliente" no le aporta nada al trabajador.
-            await self._ask_priority(phone, state, client_id=None)
+            await self._after_client(phone, state, None)
             return
 
         # Siempre se pregunta, incluso con una sola coincidencia: escogerla
@@ -337,7 +407,16 @@ class ConversationFlow:
         # handle_interactive_reply con el client_id real como `id`
 
     async def _on_client_timeout(self, phone: str, state: dict[str, Any]) -> None:
-        await self._ask_priority(phone, state, client_id=None)
+        await self._after_client(phone, state, None)
+
+    async def _after_client(
+        self, phone: str, state: dict[str, Any], client_id: str | None
+    ) -> None:
+        """Con el cliente decidido: un ticket pide prioridad; una tanda, el tipo."""
+        if state.get("kind", SESSION_TICKET) == SESSION_INTAKE:
+            await self._ask_kind(phone, state, client_id)
+        else:
+            await self._ask_priority(phone, state, client_id=client_id)
 
     # -- Prioridad ----------------------------------------------------------
 
@@ -485,6 +564,93 @@ class ConversationFlow:
             await self._meta.send_text(phone, RETRY_EXPIRED_TEXT)
         finally:
             await self._redis.delete(lock)
+
+    # -- Comprobantes (orden M3) -----------------------------------------------
+
+    async def on_media_received(self, phone: str, received: ReceivedMedia) -> None:
+        """Un comprobante ya bajado (M1): se sube en seguida (M2) y entra a la tanda
+        del trabajador. La pregunta se hace al cerrar la tanda."""
+        if self._intakes is None:
+            return
+        item = await self._intakes.upload(phone, received)
+        if item is None:
+            return  # no se pudo subir: ya se avisó
+        ttl = self._settings.media_batch_seconds
+        await media_batch.push_item(self._redis, phone, item, ttl)
+        await media_batch.spawn_watcher_if_needed(
+            self._redis, phone, ttl, self.on_media_batch_close, self.session_in_progress
+        )
+
+    async def on_media_batch_close(self, phone: str, items: list[dict]) -> None:
+        """Una tanda cerrada: se pregunta el cliente. Si después de esperar (hasta 5
+        minutos) sigue otra conversación en curso, los borradores se crean sin
+        preguntar: no se pierde nada y Finanzas los acomoda."""
+        if self._intakes is None or not items:
+            return
+        if await self.session_in_progress(phone):
+            logger.info("Tanda de %s sin preguntar: otra conversación sigue en curso", phone)
+            await self._intakes.create_drafts(phone, items)
+            return
+        state: dict[str, Any] = {
+            "kind": SESSION_INTAKE,
+            "step": STEP_AWAITING_CLIENT,
+            "items": items,
+            "attempt_id": str(uuid.uuid4()),
+        }
+        await session.start_session(
+            self._redis, phone, state, self._settings.client_response_timeout_seconds
+        )
+        await session.spawn_timeout_watcher(
+            self._redis,
+            phone,
+            self._settings.client_response_timeout_seconds,
+            STEP_AWAITING_CLIENT,
+            self._on_client_timeout,
+        )
+        await self._meta.send_text(phone, received_text(items))
+
+    async def _ask_kind(self, phone: str, state: dict[str, Any], client_id: str | None) -> None:
+        state = {**state, "step": STEP_AWAITING_KIND, "client_id": client_id}
+        timeout = self._settings.priority_response_timeout_seconds
+        await session.start_session(self._redis, phone, state, timeout)
+        await session.spawn_timeout_watcher(
+            self._redis, phone, timeout, STEP_AWAITING_KIND, self._on_kind_timeout
+        )
+        await self._meta.send_buttons(phone, ASK_KIND_TEXT, KIND_OPTIONS)
+
+    async def _on_kind_timeout(self, phone: str, state: dict[str, Any]) -> None:
+        await self._finish_intake(phone, state, kind=DEFAULT_KIND)
+
+    async def _finish_intake(self, phone: str, state: dict[str, Any], kind: str) -> None:
+        """Crea los borradores de la tanda una sola vez: mismo candado y relectura que
+        `_finish` (decisión #23), porque un toque y el vencimiento pueden coincidir."""
+        lock = finish_lock_key(phone)
+        if not await self._redis.set(lock, "1", nx=True, ex=FINISH_LOCK_SECONDS):
+            logger.info("Borradores ya en curso para %s; se ignora", phone)
+            return
+        try:
+            current = await session.get_session(self._redis, phone)
+            if (
+                current is None
+                or current.get("kind") != SESSION_INTAKE
+                or current.get("step") != STEP_AWAITING_KIND
+                or current.get("attempt_id") != state.get("attempt_id")
+            ):
+                logger.info("La tanda de %s ya se resolvió", phone)
+                return
+            await session.clear_session(self._redis, phone)
+            await self._submit_intake(phone, current, current.get("client_id"), kind)
+        finally:
+            await self._redis.delete(lock)
+
+    async def _submit_intake(
+        self, phone: str, state: dict[str, Any], client_id: str | None, kind: str
+    ) -> None:
+        if self._intakes is None:
+            return
+        await self._intakes.create_drafts(
+            phone, state.get("items", []), client_id=client_id, kind_hint=kind
+        )
 
     @staticmethod
     def _entities_from(state: dict[str, Any]) -> ExtractedEntities | None:

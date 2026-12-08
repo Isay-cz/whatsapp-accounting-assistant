@@ -18,6 +18,7 @@ from services.conversation import (
     record_ticket_creation,
 )
 from services.inbox import reprocess_pending
+from services.media import batch as media_batch
 from services.media import (
     IntakeSubmitter,
     MediaReceiver,
@@ -38,23 +39,24 @@ settings = get_settings()
 async def lifespan(app: FastAPI):
     redis = get_redis(settings)
     ticket_system = get_ticket_system_client(settings)
-    conversation_flow = ConversationFlow(
-        redis=redis,
-        settings=settings,
-        llm=get_extractor(settings),
-        meta=get_meta_client(settings),
-        ticket_system=ticket_system,
-        worker_lookup=lookup_active_worker_by_phone,
-        record_creation=record_ticket_creation,
-    )
-    # Comprobantes por WhatsApp (decisión #24): se reciben y se mandan en seguida a la
-    # bandeja de Finanzas (M2); la conversación de cliente y tipo es M3.
     meta_client = get_meta_client(settings)
+    # Comprobantes por WhatsApp (decisión #24): se reciben (M1), se suben en seguida
+    # (M2) y la conversación pregunta cliente y tipo por tanda (M3).
     intake_submitter = IntakeSubmitter(
         ticket_system=ticket_system,
         meta=meta_client,
         worker_lookup=lookup_active_worker_by_phone,
         update_log=update_media_intake,
+    )
+    conversation_flow = ConversationFlow(
+        redis=redis,
+        settings=settings,
+        llm=get_extractor(settings),
+        meta=meta_client,
+        ticket_system=ticket_system,
+        worker_lookup=lookup_active_worker_by_phone,
+        record_creation=record_ticket_creation,
+        intakes=intake_submitter,
     )
     media_receiver = MediaReceiver(
         redis=redis,
@@ -62,7 +64,7 @@ async def lifespan(app: FastAPI):
         meta=meta_client,
         already_handled=media_already_handled,
         record=record_media_intake,
-        on_received=intake_submitter.submit,
+        on_received=conversation_flow.on_media_received,
     )
     app.state.redis = redis
     app.state.conversation_flow = conversation_flow
@@ -80,10 +82,17 @@ async def lifespan(app: FastAPI):
     recovered_sessions = await session.recover_watchers(
         redis, conversation_flow.step_timeout_handlers
     )
+    recovered_batches = await media_batch.recover_watchers(
+        redis,
+        settings.media_batch_seconds,
+        conversation_flow.on_media_batch_close,
+        conversation_flow.session_in_progress,
+    )
     logger.info(
-        "Watchers recuperados al iniciar: %s buffers, %s sesiones",
+        "Watchers recuperados al iniciar: %s buffers, %s sesiones, %s tandas",
         recovered_buffers,
         recovered_sessions,
+        recovered_batches,
     )
 
     # Mensajes que se guardaron y no alcanzaron a procesarse porque el proceso
