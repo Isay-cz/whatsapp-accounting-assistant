@@ -322,3 +322,57 @@ async def test_de_la_foto_al_borrador_con_la_bitacora(httpx_mock, redis_client, 
     assert str(row.external_intake_id) == CREATED["id"]
     assert row.kind_hint == "desconocido"
     assert meta.sent == [submitted_text("C-31", False)]
+
+
+# -- Una tanda (M3) ---------------------------------------------------------------------
+
+
+def _item(n: int) -> dict:
+    return {
+        "log_id": str(uuid.uuid4()),
+        "wamid": f"wamid.batch.{n}",
+        "sha256": SHA,
+        "filename": f"foto-{n}.jpg",
+        "caption": None,
+        "extraction": None,
+        "external_user_id": USER_ID,
+    }
+
+
+async def test_una_tanda_crea_un_borrador_por_archivo_y_confirma_una_vez(httpx_mock):
+    for n, dup in ((31, False), (32, True), (33, False)):
+        httpx_mock.add_response(
+            url=CREATE_URL,
+            method="POST",
+            status_code=201,
+            json={"id": str(uuid.uuid4()), "intake_number": n, "possible_duplicate": dup},
+        )
+    meta = SpyMeta()
+    update_log = AsyncMock()
+
+    await _submitter(meta, update_log=update_log).create_drafts(
+        "16315551181", [_item(1), _item(2), _item(3)], client_id=USER_ID, kind_hint="cobro"
+    )
+
+    assert meta.sent == [
+        "Enviados a Finanzas para verificación (C-31, C-32, C-33). 1 parece repetido: ya había llegado."
+    ]
+    bodies = [json.loads(r.content) for r in httpx_mock.get_requests()]
+    assert {b["kind_hint"] for b in bodies} == {"cobro"}
+    assert {b["client_id"] for b in bodies} == {USER_ID}
+    assert [c.kwargs["status"] for c in update_log.await_args_list] == ["submitted"] * 3
+
+
+async def test_un_archivo_que_falla_no_detiene_a_los_demas(httpx_mock):
+    httpx_mock.add_response(url=CREATE_URL, method="POST", status_code=201, json=CREATED)
+    httpx_mock.add_response(
+        url=CREATE_URL, method="POST", status_code=422, json={"detail": "El cliente indicado no existe"}
+    )
+    meta = SpyMeta()
+
+    await _submitter(meta).create_drafts("16315551181", [_item(1), _item(2)])
+
+    assert meta.sent == [
+        "Enviado a Finanzas para verificación (C-31). No pude enviar 1 comprobante a Finanzas; "
+        "mándalo otra vez o avisa a un administrador."
+    ]

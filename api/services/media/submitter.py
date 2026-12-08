@@ -54,6 +54,26 @@ def submitted_text(label: str, possible_duplicate: bool) -> str:
     return text
 
 
+def batch_submitted_text(labels: list[str], duplicates: int, failed: int) -> str:
+    """La confirmación de una tanda (M3): un solo mensaje por todos sus archivos."""
+    parts: list[str] = []
+    if len(labels) == 1:
+        parts.append(f"Enviado a Finanzas para verificación ({labels[0]}).")
+    elif labels:
+        parts.append(f"Enviados a Finanzas para verificación ({', '.join(labels)}).")
+    if duplicates == 1 and len(labels) == 1:
+        parts.append("Parece repetido: ese archivo ya había llegado.")
+    elif duplicates:
+        parts.append(f"{duplicates} parece{'n' if duplicates > 1 else ''} repetido{'s' if duplicates > 1 else ''}: ya había{'n' if duplicates > 1 else ''} llegado.")
+    if failed:
+        noun = "comprobante" if failed == 1 else "comprobantes"
+        parts.append(
+            f"No pude enviar {failed} {noun} a Finanzas; mándalo{'s' if failed > 1 else ''} "
+            "otra vez o avisa a un administrador."
+        )
+    return " ".join(parts)
+
+
 def filename_for(received: ReceivedMedia) -> str:
     """El nombre del documento tal como llegó; una foto no trae: se arma uno."""
     if received.message.filename:
@@ -63,8 +83,13 @@ def filename_for(received: ReceivedMedia) -> str:
 
 
 class IntakeSubmitter:
-    """Sube el archivo y crea el borrador. No conoce SQLAlchemy: el trabajador y la
-    bitácora entran por `worker_lookup` y `update_log`."""
+    """Sube el archivo y crea los borradores. No conoce SQLAlchemy: el trabajador y
+    la bitácora entran por `worker_lookup` y `update_log`.
+
+    Dos pasos, para que la conversación (M3) quede en medio: `upload` en cuanto el
+    archivo se baja y `create_drafts` con lo que contestó el trabajador. `submit`
+    hace los dos sin preguntar (sin cliente, `desconocido`).
+    """
 
     def __init__(
         self,
@@ -78,56 +103,95 @@ class IntakeSubmitter:
         self._worker_lookup = worker_lookup
         self._update_log = update_log
 
-    async def submit(self, phone: str, received: ReceivedMedia) -> None:
+    async def upload(self, phone: str, received: ReceivedMedia) -> dict | None:
+        """Sube el archivo. Regresa lo que la tanda guarda para crear el borrador
+        después (nunca el contenido), o `None` si no se pudo: ya se avisó."""
         worker = await self._worker_lookup(phone)
         if worker is None or not worker.external_user_id:
             # Como en tickets (decisión #14): sin la persona del otro lado no hay a
             # nombre de quién crear el borrador, y reintentar no lo arregla.
-            await self._log(received, status="failed", error="trabajador sin external_user_id")
+            await self._log(received.intake_log_id, received.message.wamid,
+                            status="failed", error="trabajador sin external_user_id")
             await self._meta.send_text(phone, NO_EXTERNAL_USER_TEXT)
-            return
-
+            return None
         try:
             stored = await self._ticket_system.upload_intake_file(received.content)
         except IntakeError as exc:
-            return await self._fail(phone, received, exc)
-        await self._log(received, status="uploaded")
+            logger.warning("No se pudo subir el comprobante %s: %s", received.message.wamid, exc)
+            await self._log(received.intake_log_id, received.message.wamid,
+                            status="failed", error=exc.detail)
+            await self._meta.send_text(phone, SUBMIT_FAILED_TEXT)
+            return None
+        await self._log(received.intake_log_id, received.message.wamid, status="uploaded")
+        return {
+            "log_id": str(received.intake_log_id) if received.intake_log_id else None,
+            "wamid": received.message.wamid,
+            "sha256": stored.sha256,
+            "filename": filename_for(received),
+            "caption": received.message.caption,
+            "extraction": None,
+            "external_user_id": str(worker.external_user_id),
+        }
 
-        try:
-            created = await self._ticket_system.create_intake(
-                external_ref=received.message.wamid,
-                submitted_by=str(worker.external_user_id),
-                sha256=stored.sha256,
-                filename=filename_for(received),
-                kind_hint="desconocido",
-                client_id=None,
-                caption=received.message.caption,
-                extraction=None,
+    async def create_drafts(
+        self,
+        phone: str,
+        items: list[dict],
+        *,
+        client_id: str | None = None,
+        kind_hint: str = "desconocido",
+    ) -> None:
+        """Un borrador por archivo, con la misma respuesta para toda la tanda, y una
+        sola confirmación. Un fallo se registra y se cuenta en el mensaje; no se
+        reintenta solo (decisión #21)."""
+        labels: list[str] = []
+        duplicates = 0
+        failed = 0
+        for item in items:
+            try:
+                created = await self._ticket_system.create_intake(
+                    external_ref=item["wamid"],
+                    submitted_by=item["external_user_id"],
+                    sha256=item["sha256"],
+                    filename=item["filename"],
+                    kind_hint=kind_hint,
+                    client_id=client_id,
+                    caption=item.get("caption"),
+                    extraction=item.get("extraction"),
+                )
+            except IntakeError as exc:
+                logger.warning("No se pudo crear el borrador de %s: %s", item["wamid"], exc)
+                failed += 1
+                await self._log(item.get("log_id"), item["wamid"], status="failed", error=exc.detail)
+                continue
+            labels.append(f"C-{created.intake_number}")
+            duplicates += int(created.possible_duplicate)
+            await self._log(
+                item.get("log_id"),
+                item["wamid"],
+                status="submitted",
+                client_id=client_id,
+                kind_hint=kind_hint,
+                extraction=item.get("extraction"),
+                external_intake_id=created.id,
+                intake_number=created.intake_number,
             )
-        except IntakeError as exc:
-            return await self._fail(phone, received, exc)
+        if not labels and failed:
+            await self._meta.send_text(phone, SUBMIT_FAILED_TEXT)
+        else:
+            await self._meta.send_text(phone, batch_submitted_text(labels, duplicates, failed))
 
-        await self._log(
-            received,
-            status="submitted",
-            kind_hint="desconocido",
-            external_intake_id=created.id,
-            intake_number=created.intake_number,
-        )
-        await self._meta.send_text(
-            phone, submitted_text(f"C-{created.intake_number}", created.possible_duplicate)
-        )
+    async def submit(self, phone: str, received: ReceivedMedia) -> None:
+        """Subir y crear sin preguntar: sin cliente y como `desconocido` (M2)."""
+        item = await self.upload(phone, received)
+        if item is not None:
+            await self.create_drafts(phone, [item])
 
-    async def _fail(self, phone: str, received: ReceivedMedia, exc: IntakeError) -> None:
-        logger.warning("No se pudo enviar el comprobante %s: %s", received.message.wamid, exc)
-        await self._log(received, status="failed", error=exc.detail)
-        await self._meta.send_text(phone, SUBMIT_FAILED_TEXT)
-
-    async def _log(self, received: ReceivedMedia, **values) -> None:
+    async def _log(self, log_id, wamid: str, **values) -> None:
         """La bitácora nunca tumba el flujo (decisión #20)."""
-        if received.intake_log_id is None:
+        if log_id is None:
             return
         try:
-            await self._update_log(received.intake_log_id, **values)
+            await self._update_log(log_id, **values)
         except Exception:
-            logger.exception("No se pudo actualizar media_intakes de %s", received.message.wamid)
+            logger.exception("No se pudo actualizar media_intakes de %s", wamid)

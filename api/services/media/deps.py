@@ -55,9 +55,22 @@ async def record_media_intake(log: MediaLog) -> uuid.UUID | None:
         return new_id
 
 
-async def update_media_intake(log_id: uuid.UUID, **values) -> None:
-    """Avanza el estatus de un intento (M2: `uploaded`, `submitted`, `failed`) y
-    guarda lo que devolvió el sistema de tickets."""
+# Las columnas UUID: lo que viaja por Redis (la tanda de M3) llega como texto.
+_UUID_COLUMNS = ("client_id", "external_intake_id")
+
+
+def _as_uuid(value):
+    return value if value is None or isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+
+
+async def update_media_intake(log_id, **values) -> None:
+    """Avanza el estatus de un intento (`uploaded`, `submitted`, `failed`) y guarda
+    lo que contestó el trabajador y lo que devolvió el sistema de tickets."""
+    for column in _UUID_COLUMNS:
+        if column in values:
+            values[column] = _as_uuid(values[column])
     async with AsyncSessionLocal() as db:
-        await db.execute(update(MediaIntake).where(MediaIntake.id == log_id).values(**values))
+        await db.execute(
+            update(MediaIntake).where(MediaIntake.id == _as_uuid(log_id)).values(**values)
+        )
         await db.commit()
