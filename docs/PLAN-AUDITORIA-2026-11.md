@@ -77,15 +77,15 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | M1 | Recibir medios: webhook, descarga de Meta y bitácora | 🟡 | B1, B7 | Hecha (2026-12-08); falta confirmar con el teléfono el host de descarga y la forma del SHA |
 | M2 | Subir el archivo y crear el borrador en el sistema de tickets | 🟡 | M1, F1 de cgho-ops | Hecha (2026-12-08) |
 | M3 | Conversación: cliente y tipo | 🟡 | M2 | Hecha (2026-12-08) |
-| M4 | Extracción con Claude Haiku | 🟡 | M2 | Pendiente |
+| M4 | Extracción con Claude Haiku | 🟡 | M2 | Hecha (2026-12-08), apagada; encenderla espera la llave y el aviso de privacidad |
 | M5 | Prueba de humo con medios y con el teléfono real | 🟡 | M3, M4 | Pendiente |
 
 Orden sugerido: B1, B2, B4, B6, B9, B10 (rápidas) → B3 → B5 → B7 → B8 →
 M1…M5 → B12, B13.
 
 **Estado al 2026-12-08.** Hechas las rápidas, B3, B5 (con la O3 de
-cgho-ops, también hecha), B7, B8, M1, M2 y M3; sigue M4 (espera la llave de
-Anthropic y el aviso de privacidad para encenderse; se puede construir apagada). Lo que cada orden hecha dejó para verificar con el servidor o el
+cgho-ops, también hecha), B7, B8, M1, M2, M3 y M4 (apagada: encenderla espera la
+llave de Anthropic y el aviso de privacidad); sigue M5, la prueba con el teléfono. Lo que cada orden hecha dejó para verificar con el servidor o el
 teléfono está en su apartado («Verificación humana»), y junto:
 
 1. Revisar el `.env` del servidor contra `.env.example` **antes** de desplegar:
@@ -793,6 +793,40 @@ sin datos reales.
 
 **No hacer.** No usar el resultado para elegir cliente ni tipo. No reintentar la
 extracción en bucle: un intento.
+
+**Hecha el 2026-12-08, apagada** (`services/llm/vision.py`,
+`services/llm/receipt.py`, SDK `anthropic==2.18.0`; pruebas en
+`test_receipt_reading.py`, `test_intake_submitter.py`,
+`test_intake_conversation.py` y `test_config.py`). Lo que se decidió al hacerla:
+
+- **La lectura corre a la par de la subida** (`asyncio.gather`), no después: el
+  trabajador no espera dos veces. Si no hay persona del otro lado
+  (`external_user_id`), no se lee: no se paga una lectura que no va a ningún
+  lado.
+- **La tanda espera a los archivos que se siguen leyendo.** Un contador por
+  teléfono en Redis (`bot:pending:media_batch:*`, con TTL de 2 minutos por si el
+  proceso muere) pospone el cierre igual que una conversación en curso: sin él,
+  una foto que tardara más que la ventana de 15 s abría una segunda pregunta.
+- **La forma que se le pide al modelo es plana** (`ReceiptReading`, todo
+  obligatorio pero anulable, catálogos como `Literal`) y aquí se arma la
+  `extraction` del contrato (`schema_version` 1, `extractor.method = "vision"`).
+- **Lo que no se manda:** XML, imágenes de más de 5 MB (el tope de la API) y
+  todo si `VISION_PROVIDER=none`.
+- **El tiempo:** `VISION_TIMEOUT_SECONDS` (30) cubre todo; el SDK reintenta una
+  vez lo que vale la pena (red, 429, 5xx) dentro de ese tiempo.
+- **Las pruebas simulan la API con un transporte de `httpx2`** además del
+  extractor falso del plan: así se prueba la forma exacta de la petición
+  (imagen o documento antes del texto, salida estructurada, esfuerzo `low`).
+- **Comprobante de ejemplo** sin datos reales:
+  `api/tests/fixtures/sample_receipt.py` escribe un PDF; lo usa la prueba `live`
+  y sirve para probar con el teléfono (README, «Probar la lectura de
+  comprobantes con el teléfono»).
+
+**Verificación humana.** Con la llave en desarrollo y solo con el comprobante de
+ejemplo (o capturas inventadas): correr la prueba `live`
+(`pytest -m live -k receipt`) y mandar el PDF por WhatsApp; el borrador debe
+salir en la bandeja con monto, fecha y referencia sugeridos. Encenderla en
+producción espera la llave con facturación y el aviso de privacidad.
 
 #### M5 — Prueba de humo con medios 🟡
 

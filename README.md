@@ -165,6 +165,19 @@ docker compose run --rm --no-deps api \
 
 Qué es real ahí: DeepSeek (verifica que el prompt siga devolviendo `{"title": "...", "entities": {...}}` — si degradara a fallback, un mock nunca lo notaría), el sistema de tickets (**crea un ticket de verdad**) y la base del bot (escribe en `raw_messages` y `ticket_creations` con commit; esas filas se quedan, con `wamid` `wamid.live-test.*`). Meta siempre queda mockeado: no hay número de Cloud API verificado todavía, y además el `phone_number_id` se sobrescribe con un valor falso para que sea imposible mandar un WhatsApp desde una prueba. El ticket se crea con prioridad baja y sin cliente a propósito — un ticket de prueba no debe encabezar la cola de nadie ni colgarse del historial de un cliente real.
 
+La lectura de comprobantes (orden M4) tiene su propia prueba `live` en `tests/test_receipt_reading.py`: manda a Anthropic un PDF **inventado** (`tests/fixtures/sample_receipt.py`) y comprueba monto, fecha y cuenta. Solo corre si `ANTHROPIC_API_KEY` está en el entorno; sin ella se salta.
+
+### Probar la lectura de comprobantes con el teléfono
+
+La lectura viene apagada (`VISION_PROVIDER=none`). Para verla funcionar en desarrollo, **solo con comprobantes inventados**:
+
+1. En el `.env`: `VISION_PROVIDER=anthropic` y `ANTHROPIC_API_KEY=<la llave>`. Con `anthropic` y sin llave el bot no arranca.
+2. `docker compose up -d api` (recrea el contenedor con las variables nuevas).
+3. Generar el comprobante de ejemplo, `python api/tests/fixtures/sample_receipt.py comprobante-ejemplo.pdf`, y mandarlo por WhatsApp (o una captura de pantalla de él).
+4. En la bandeja de cgho-ops (`/finanzas/bandeja`), el borrador sale con monto, fecha y referencia sugeridos; en `media_intakes.extraction` queda lo mismo.
+
+Al terminar, regresar a `VISION_PROVIDER=none`. Encenderla con comprobantes reales pide antes el aviso de privacidad (plan de cgho-ops, §2.7): la foto sale a Anthropic.
+
 ### Prueba de humo del despliegue
 
 Las dos corridas anteriores entran por ASGI, dentro del proceso: ninguna prueba el camino de red que usaría Meta. Para eso está `scripts/smoke_test.py`, que corre **en el servidor** y entra por HTTPS público → reverse proxy → contenedor desplegado:
