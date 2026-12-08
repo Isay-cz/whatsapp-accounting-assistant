@@ -69,6 +69,8 @@ async def test_descarga_manda_el_token_y_compara_el_sha(httpx_mock):
         "https://evil.example.com/archivo",
         "http://lookaside.fbsbx.com/archivo",  # sin TLS el token viajaría en claro
         "https://lookaside.fbsbx.com.evil.example.com/archivo",
+        "http://graph.facebook.com/archivo",  # el origen de Graph es https
+        "https:///archivo",
     ],
 )
 async def test_un_host_fuera_de_la_lista_no_recibe_el_token(httpx_mock, url):
@@ -76,6 +78,28 @@ async def test_un_host_fuera_de_la_lista_no_recibe_el_token(httpx_mock, url):
         await _client().download_media(url, max_bytes=1024)
     assert err.value.reason == "host_not_allowed"
     assert httpx_mock.get_requests() == []
+
+
+async def test_el_mismo_origen_que_graph_recibe_el_token(httpx_mock):
+    """El receptor de prueba (M5) sirve el archivo en su propio `http`: es donde
+    ya va el token de cada llamada, así que no se le da a nadie nuevo."""
+    client = MetaClient(
+        access_token="test-token",
+        phone_number_id="123456123",
+        api_version=API_VERSION,
+        base_url="http://bot-meta-sink:8099",
+        media_allowed_hosts=frozenset({"lookaside.fbsbx.com"}),
+    )
+    url = "http://bot-meta-sink:8099/_media/smoke-1"
+    httpx_mock.add_response(url=url, content=CONTENT)
+
+    assert await client.download_media(url, max_bytes=1024) == CONTENT
+    for other in (
+        "http://bot-meta-sink:9999/_media/smoke-1",  # otro puerto
+        "https://bot-meta-sink:8099/_media/smoke-1",  # otro esquema
+        "http://evil.example.com/_media/smoke-1",
+    ):
+        assert not client.media_host_allowed(other)
 
 
 async def test_un_archivo_mas_grande_que_el_tope_se_corta(httpx_mock):

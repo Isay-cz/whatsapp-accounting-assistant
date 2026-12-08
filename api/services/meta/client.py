@@ -200,8 +200,19 @@ class MetaClient:
         )
 
     def media_host_allowed(self, url: str) -> bool:
+        """`https` y un host de `META_MEDIA_ALLOWED_HOSTS`, **o** el mismo origen
+        (esquema, host y puerto) que `META_GRAPH_BASE_URL`: ahí el token ya viaja
+        en cada llamada, así que no se le da a nadie nuevo. Es lo que deja al
+        receptor de prueba (`scripts/meta_sink.py`, en `http`) servir archivos
+        sin abrir la lista ni aceptar `http` en general (orden M5)."""
         parts = urlsplit(url)
-        return parts.scheme == "https" and (parts.hostname or "").lower() in self._media_allowed_hosts
+        if parts.scheme == "https" and (parts.hostname or "").lower() in self._media_allowed_hosts:
+            return True
+        graph = urlsplit(self._base_url)
+        return bool(parts.netloc) and (parts.scheme, parts.netloc.lower()) == (
+            graph.scheme,
+            graph.netloc.lower(),
+        )
 
     async def download_media(
         self, url: str, max_bytes: int, expected_sha256: str | None = None

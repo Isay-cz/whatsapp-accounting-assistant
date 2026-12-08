@@ -4,6 +4,10 @@ entorno real.
 
 Qué cubre que las pruebas de `api/tests/` no cubren:
 
+- El **camino de un comprobante** (orden M5): un PDF de ejemplo, sin datos
+  reales, entra como mensaje `document` firmado; el bot lo pide al sink como
+  se lo pediría a Meta, lo baja, lo sube al sistema de tickets, pregunta
+  cliente y tipo, y el borrador queda en la bandeja de Finanzas.
 - El **camino de red de verdad**. `test_ticket_lifecycle.py` y
   `test_live_integration.py` entran por ASGI, dentro del proceso. Aquí los
   requests entran por HTTPS público, pasan por el reverse proxy y llegan al
@@ -28,13 +32,16 @@ Deja rastro a propósito (es la evidencia de la corrida): filas en
 `raw_messages` y `ticket_creations` con `wamid` `wamid.smoke.<run>.*`, y **un
 ticket real** en el sistema de tickets — con marcador de prueba, prioridad
 baja y sin cliente, para que no encabece la cola de nadie ni se cuelgue del
-historial de un cliente real. Gasta ~US$0.001 de DeepSeek por corrida.
+historial de un cliente real. Gasta ~US$0.001 de DeepSeek por corrida. Deja
+también **un borrador en la bandeja de Finanzas** (sin cliente, «desconocido», con
+el marcador en el pie de foto), que Finanzas descarta.
 
 Pensado para una VM de prueba: asume que nadie más le está mandando mensajes
 al bot mientras corre (limpia las llaves de Redis del teléfono que usa).
 """
 
 import argparse
+import base64
 import hashlib
 import hmac
 import json
@@ -58,6 +65,13 @@ PICK_CLIENT_TEXT = "¿Cuál de estos clientes?"
 ASK_PRIORITY_TEXT = "¿Qué prioridad tiene?"
 NO_CLIENT_OPTION_ID = "__sin_cliente__"
 TICKET_CONFIRMATION_PREFIX = "Ticket #"
+# Comprobantes (M3–M5). El primer texto lleva en medio lo que leyó el modelo si
+# la lectura está prendida (M4), así que se compara el principio y el final.
+RECEIVED_PREFIX = "Recibí 1 comprobante"
+RECEIVED_SUFFIX = "¿De qué cliente es? Escribe el nombre."
+ASK_KIND_TEXT = "¿Es un cobro a un cliente o un pago o gasto del despacho?"
+KIND_OPTION_IDS = ["cobro", "pago", "desconocido"]
+INTAKE_CONFIRMATION_PREFIX = "Enviado a Finanzas para verificación (C-"
 
 MARKER = "PRUEBA DE DESPLIEGUE DEL BOT — ignorar, se puede cerrar"
 
@@ -367,6 +381,13 @@ class Deployment:
             f"bot:session:{phone}",
             f"bot:locks:session:{phone}:awaiting_client",
             f"bot:locks:session:{phone}:awaiting_priority",
+            f"bot:locks:session:{phone}:awaiting_kind",
+            f"bot:locks:session:{phone}:awaiting_retry",
+            f"bot:locks:finish:{phone}",
+            f"bot:media_batch:{phone}",
+            f"bot:markers:media_batch:{phone}",
+            f"bot:locks:media_batch:{phone}",
+            f"bot:pending:media_batch:{phone}",
         )
 
     def session_state(self, phone: str) -> dict | None:
@@ -380,6 +401,25 @@ class Deployment:
 
     def sink_reset(self) -> None:
         http("POST", f"{self.sink_url}/_reset", data=b"")
+
+    def sink_put_media(self, media_id: str, content: bytes, mime_type: str) -> dict:
+        return http(
+            "PUT", f"{self.sink_url}/_media/{media_id}", data=content,
+            headers={"Content-Type": mime_type},
+        ).json()
+
+    def sink_downloads(self) -> list[dict]:
+        return http("GET", f"{self.sink_url}/_downloads").json()["downloads"]
+
+    def sample_receipt(self) -> bytes:
+        """El PDF de ejemplo **de la imagen desplegada** (`tests/fixtures/`): una
+        sola fuente, sin datos reales. Viaja en base64 porque `sh` es de texto."""
+        out = sh(
+            "docker", "exec", self.bot, "python", "-c",
+            "import base64; from tests.fixtures.sample_receipt import sample_receipt_pdf; "
+            "print(base64.b64encode(sample_receipt_pdf()).decode())",
+        )
+        return base64.b64decode(out)
 
     def sink_running(self) -> bool:
         names = sh("docker", "ps", "--format", "{{.Names}}").splitlines()
@@ -436,6 +476,28 @@ def interactive_payload(
             "interactive": {
                 "type": reply_type,
                 reply_type: {"id": reply_id, "title": title},
+            },
+        },
+    )
+
+
+def document_payload(
+    media_id: str, *, wamid: str, from_number: str, sha256: str, filename: str, caption: str
+) -> dict:
+    """Un `document` como lo manda Cloud API: el archivo no viaja, solo su `id`."""
+    return _envelope(
+        from_number,
+        {
+            "id": wamid,
+            "from": from_number,
+            "timestamp": str(int(time.time())),
+            "type": "document",
+            "document": {
+                "id": media_id,
+                "mime_type": "application/pdf",
+                "sha256": sha256,
+                "filename": filename,
+                "caption": caption,
             },
         },
     )
@@ -552,7 +614,24 @@ def cmd_setup(dep: Deployment, args) -> int:
         timeout=90,
     ):
         raise SmokeError("El bot no arrancó con META_GRAPH_BASE_URL en su entorno")
-    print(f"  {Colors.OK}listo{Colors.END} — el bot manda su salida al sink")
+
+    # Que el contenedor tenga la variable no dice que la app arrancó: migra, y
+    # una contraseña de la base equivocada o una variable obligatoria vacía (B1)
+    # la tumban. Sin esto el primer síntoma sería un 502 del proxy.
+    def bot_up() -> bool:
+        try:
+            return http("GET", f"{dep.base_url}{dep.prefix}/health").status == 200
+        except SmokeError:
+            return False
+
+    if not wait_for(bot_up, timeout=120, interval=2):
+        tail = sh("docker", "logs", "--tail", "5", dep.bot, check=False)
+        raise SmokeError(
+            f"El bot no respondió en {dep.base_url}{dep.prefix}/health tras recrearlo.\n"
+            f"  Últimas líneas de `docker logs {dep.bot}`:\n    "
+            + "\n    ".join(tail.splitlines()[-5:])
+        )
+    print(f"  {Colors.OK}listo{Colors.END} — el bot responde y manda su salida al sink")
     return 0
 
 
@@ -1000,6 +1079,159 @@ def phase_flow(dep: Deployment, rep: Report, worker: dict, args) -> None:
     rep.note(f"UUID del ticket del otro lado: {external_id}")
 
 
+def phase_media(dep: Deployment, rep: Report, worker: dict, args) -> None:
+    section("3 · COMPROBANTE — de un PDF por WhatsApp a la bandeja de Finanzas")
+
+    phone = worker["phone"]
+    run_id = secrets.token_hex(4)
+    wamid = f"wamid.smoke.{run_id}.media"
+    media_id = f"smoke-{run_id}-pdf"
+
+    dep.clear_phone_state(phone)
+    dep.sink_reset()
+
+    # -- 1. El archivo en el sink y el webhook ----------------------------
+    try:
+        pdf = dep.sample_receipt()
+    except SmokeError as exc:
+        rep.check("La imagen trae el comprobante de ejemplo", False, str(exc).splitlines()[0])
+        return
+    stored = dep.sink_put_media(media_id, pdf, "application/pdf")
+    response = dep.post_webhook(document_payload(
+        media_id, wamid=wamid, from_number=phone, sha256=stored["sha256"],
+        filename="comprobante-prueba-de-humo.pdf", caption=MARKER,
+    ))
+    if not rep.check("El mensaje con el PDF entró por HTTPS con firma válida",
+                     response.status == 200, f"HTTP {response.status}"):
+        return
+
+    # -- 2. Descarga y primera pregunta ----------------------------------
+    print(f"  {Colors.DIM}esperando la descarga, la subida y el cierre de la tanda…{Colors.END}")
+    received = wait_for(
+        lambda: _sink_prefix(dep, RECEIVED_PREFIX), timeout=args.step_timeout
+    )
+    downloads = [d for d in dep.sink_downloads() if d["media_id"] == media_id]
+    rep.check(
+        "El bot bajó el archivo del sink, con el token",
+        any(d["found"] and d["bearer"] for d in downloads),
+        f"{len(downloads)} descarga(s)",
+    )
+    if not rep.check(
+        "El bot preguntó por el cliente del comprobante", bool(received),
+        "" if received else f"nada en el sink tras {args.step_timeout}s — revisa "
+                            f"media_intakes y `docker logs {dep.bot}`",
+    ):
+        _report_media_log(dep, rep, wamid)
+        return
+    rep.check("…con el texto de la tanda", received["body"].endswith(RECEIVED_SUFFIX),
+              repr(received["body"]))
+    if received["body"] != f"{RECEIVED_PREFIX}. {RECEIVED_SUFFIX}":
+        rep.note(f"Con lectura del modelo (M4): {received['body']!r}")
+
+    # -- 3. Cliente: «Sin cliente», como el ticket de prueba --------------
+    dep.post_webhook(text_payload(_client_query(dep), wamid=f"{wamid}.cliente", from_number=phone))
+    outcome = wait_for(
+        lambda: _sink_text(dep, PICK_CLIENT_TEXT) or _sink_text(dep, ASK_KIND_TEXT),
+        timeout=args.step_timeout,
+    )
+    if not rep.check("La búsqueda de clientes respondió", bool(outcome)):
+        return
+    picker = _sink_text(dep, PICK_CLIENT_TEXT)
+    if picker:
+        dep.post_webhook(interactive_payload(
+            NO_CLIENT_OPTION_ID, wamid=f"{wamid}.sincliente", from_number=phone,
+            reply_type="list_reply" if picker["interactive_type"] == "list" else "button_reply",
+            title="Sin cliente",
+        ))
+
+    # -- 4. Tipo -----------------------------------------------------------
+    kind = wait_for(lambda: _sink_text(dep, ASK_KIND_TEXT), timeout=args.step_timeout)
+    if not rep.check("El bot preguntó el tipo", bool(kind)):
+        return
+    rep.check(
+        "Los botones del tipo son cobro/pago/desconocido",
+        [o["id"] for o in kind["options"]] == KIND_OPTION_IDS,
+        str([o["id"] for o in kind["options"]]),
+    )
+    dep.post_webhook(interactive_payload(
+        "desconocido", wamid=f"{wamid}.tipo", from_number=phone,
+        reply_type="button_reply", title="No sé",
+    ))
+
+    # -- 5. Confirmación ---------------------------------------------------
+    confirmation = wait_for(
+        lambda: _sink_prefix(dep, INTAKE_CONFIRMATION_PREFIX), timeout=args.step_timeout
+    )
+    if not rep.check(
+        "El bot confirmó con el número del borrador", bool(confirmation),
+        "" if confirmation else "el POST /internal/finance/intakes no llegó a buen término",
+    ):
+        _report_media_log(dep, rep, wamid)
+        return
+    number = confirmation["body"].removeprefix(INTAKE_CONFIRMATION_PREFIX).split(")")[0]
+    rep.check("La sesión de Redis se limpió", dep.session_state(phone) is None)
+
+    # -- 6. Bitácora local ---------------------------------------------------
+    log = dep.bot_db(
+        "SELECT m.status, m.intake_number, m.kind_hint, coalesce(m.client_id::text, ''), "
+        "m.sha256, (m.extraction IS NOT NULL)::text "
+        "FROM media_intakes m JOIN raw_messages r ON r.id = m.raw_message_id "
+        f"WHERE r.wamid = '{wamid}'"
+    )
+    if not rep.check("Se registró el comprobante en media_intakes", bool(log)):
+        return
+    status, log_number, log_kind, log_client, log_sha, has_extraction = log[0]
+    rep.check("…con status=submitted", status == "submitted", status)
+    rep.check("…con el número que se confirmó", log_number == number, f"C-{log_number}")
+    rep.check("…como «desconocido» y sin cliente", (log_kind, log_client) == ("desconocido", ""),
+              f"{log_kind} / {log_client or '(vacío)'}")
+    rep.check("…con el SHA-256 del archivo", log_sha == stored["sha256"], log_sha[:12])
+
+    # -- 7. El otro lado -------------------------------------------------------
+    intake = dep.tickets_db(
+        "SELECT intake_number::text, status, source, submitted_by::text, "
+        "coalesce(client_id::text, ''), kind_hint, sha256, content_type, size_bytes::text, "
+        "coalesce(caption, ''), (extraction IS NOT NULL)::text "
+        f"FROM finance_intakes WHERE external_ref = '{wamid}'"
+    )
+    if not rep.check("El borrador existe en la bandeja del sistema de tickets", bool(intake),
+                     f"C-{number}"):
+        return
+    (t_number, t_status, t_source, t_by, t_client, t_kind, t_sha, t_type, t_size,
+     t_caption, t_extraction) = intake[0]
+    rep.check("…con el mismo número", t_number == number, f"C-{t_number}")
+    rep.check("…pendiente y de WhatsApp", (t_status, t_source) == ("pendiente", "whatsapp"),
+              f"{t_status} / {t_source}")
+    rep.check("…a nombre del trabajador real", t_by == worker["external_user_id"], t_by)
+    rep.check("…sin cliente y «desconocido»", (t_client, t_kind) == ("", "desconocido"),
+              f"{t_client or '(null)'} / {t_kind}")
+    rep.check("…con el mismo archivo (SHA, tipo y tamaño releídos allá)",
+              (t_sha, t_type, t_size) == (stored["sha256"], "application/pdf", str(len(pdf))),
+              f"{t_type}, {t_size} bytes")
+    rep.check("…con el marcador de prueba en el pie de foto", t_caption == MARKER)
+    rep.note(
+        "Lectura del modelo: "
+        + ("sí (VISION_PROVIDER prendido)" if t_extraction == "true" else
+           "no (VISION_PROVIDER=none o sin lectura)")
+        + f"; en la bitácora: {'sí' if has_extraction == 'true' else 'no'}"
+    )
+    rep.note(f"Borrador real en la bandeja: C-{number} (Finanzas lo descarta)")
+    rep.note(f"raw_messages / media_intakes: {wamid}")
+
+
+def _report_media_log(dep: Deployment, rep: Report, wamid: str) -> None:
+    """El estatus y el error de `media_intakes`: dicen en qué paso se quedó."""
+    row = dep.bot_db(
+        "SELECT m.status, replace(coalesce(m.error, ''), chr(10), ' ⏎ ') "
+        "FROM media_intakes m JOIN raw_messages r ON r.id = m.raw_message_id "
+        f"WHERE r.wamid = '{wamid}'"
+    )
+    if row:
+        rep.note(f"media_intakes: status={row[0][0]} error={row[0][1] or '(ninguno)'}")
+    else:
+        rep.note("No hay fila en media_intakes: el webhook no llegó al receptor de medios")
+
+
 def _report_failed_creation(dep: Deployment, rep: Report, worker: dict) -> None:
     """La bitácora registra también los intentos fallidos (decisión #20) — si
     el ticket no salió, el error está ahí y es lo más útil que se puede
@@ -1061,6 +1293,8 @@ def cmd_run(dep: Deployment, args) -> int:
     phase_connectivity(dep, rep, worker)
     if not args.skip_flow:
         phase_flow(dep, rep, worker, args)
+        if not args.skip_media:
+            phase_media(dep, rep, worker, args)
     else:
         print(f"\n{Colors.WARN}Fase de flujo omitida (--skip-flow){Colors.END}")
 
@@ -1099,6 +1333,10 @@ def main() -> int:
         help="solo conectividad: no llama a DeepSeek ni crea tickets",
     )
     parser.add_argument(
+        "--skip-media", action="store_true",
+        help="sin la fase del comprobante: no deja borrador en la bandeja",
+    )
+    parser.add_argument(
         "--keep", action="store_true",
         help="con `all`, deja el sink y el .env repuntado al terminar",
     )
@@ -1113,8 +1351,10 @@ def main() -> int:
         if args.command == "run":
             return cmd_run(dep, args)
 
-        cmd_setup(dep, args)
         try:
+            # Dentro del `try`: si `setup` falla a medias (el bot no responde),
+            # `teardown` igual restaura el .env y quita el sink.
+            cmd_setup(dep, args)
             return cmd_run(dep, args)
         finally:
             if args.keep:
