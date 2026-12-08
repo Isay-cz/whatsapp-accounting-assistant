@@ -128,6 +128,8 @@ class ReceivedMedia:
 
 AlreadyHandled = Callable[[str], Awaitable[bool]]
 MediaRecorder = Callable[[MediaLog], Awaitable[object | None]]
+# Lo que sigue con un archivo ya bajado (M2: subirlo y crear el borrador).
+OnReceived = Callable[[str, "ReceivedMedia"], Awaitable[None]]
 
 
 class MediaReceiver:
@@ -141,12 +143,14 @@ class MediaReceiver:
         meta: MetaClient,
         already_handled: AlreadyHandled,
         record: MediaRecorder,
+        on_received: OnReceived | None = None,
     ):
         self._redis = redis
         self._settings = settings
         self._meta = meta
         self._already_handled = already_handled
         self._record = record
+        self._on_received = on_received
 
     async def handle(self, phone: str, message: dict) -> ReceivedMedia | None:
         media = parse_media(message)
@@ -192,9 +196,12 @@ class MediaReceiver:
         log_id = await self._log(
             media, "received", mime=mime, sha256=sha, size_bytes=len(content)
         )
-        return ReceivedMedia(
+        received = ReceivedMedia(
             intake_log_id=log_id, message=media, content=content, mime_type=mime, sha256=sha
         )
+        if self._on_received is not None:
+            await self._on_received(phone, received)
+        return received
 
     async def _within_rate(self, phone: str) -> bool:
         """Cuenta el mensaje en la hora en curso. Se avisa una vez, al pasar el límite:

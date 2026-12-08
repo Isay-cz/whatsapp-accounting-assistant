@@ -72,6 +72,24 @@ class ClientSearchResult(BaseModel):
     name: str
 
 
+class StoredIntakeFile(BaseModel):
+    """Respuesta de `PUT /internal/finance/intake-files`: el archivo ya guardado del
+    otro lado, con el tipo que detectó por su contenido (orden M2)."""
+
+    sha256: str
+    size_bytes: int
+    content_type: str
+
+
+class CreatedIntake(BaseModel):
+    """Respuesta de `POST /internal/finance/intakes`. `intake_number` es lo que se le
+    confirma al trabajador («C-31»), como `ticket_number` (decisión #16)."""
+
+    id: str
+    intake_number: int
+    possible_duplicate: bool = False
+
+
 class CreatedTicket(BaseModel):
     """Respuesta de POST /internal/tickets. El `ticket_number` es lo que se le
     confirma al trabajador — un UUID es incómodo de leer o repetir por

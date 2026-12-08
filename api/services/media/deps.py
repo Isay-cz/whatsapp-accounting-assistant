@@ -3,7 +3,7 @@ que no conoce SQLAlchemy; las pruebas del receptor inyectan dobles."""
 
 import uuid
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database import AsyncSessionLocal
@@ -53,3 +53,11 @@ async def record_media_intake(log: MediaLog) -> uuid.UUID | None:
         new_id = inserted.scalar_one_or_none()
         await db.commit()
         return new_id
+
+
+async def update_media_intake(log_id: uuid.UUID, **values) -> None:
+    """Avanza el estatus de un intento (M2: `uploaded`, `submitted`, `failed`) y
+    guarda lo que devolvió el sistema de tickets."""
+    async with AsyncSessionLocal() as db:
+        await db.execute(update(MediaIntake).where(MediaIntake.id == log_id).values(**values))
+        await db.commit()

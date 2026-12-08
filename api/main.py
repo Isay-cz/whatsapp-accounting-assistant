@@ -18,7 +18,13 @@ from services.conversation import (
     record_ticket_creation,
 )
 from services.inbox import reprocess_pending
-from services.media import MediaReceiver, media_already_handled, record_media_intake
+from services.media import (
+    IntakeSubmitter,
+    MediaReceiver,
+    media_already_handled,
+    record_media_intake,
+    update_media_intake,
+)
 from services.llm import get_extractor
 from services.meta import get_meta_client
 from services.ticket_system import get_ticket_system_client, worker_sync_loop
@@ -41,12 +47,22 @@ async def lifespan(app: FastAPI):
         worker_lookup=lookup_active_worker_by_phone,
         record_creation=record_ticket_creation,
     )
+    # Comprobantes por WhatsApp (decisión #24): se reciben y se mandan en seguida a la
+    # bandeja de Finanzas (M2); la conversación de cliente y tipo es M3.
+    meta_client = get_meta_client(settings)
+    intake_submitter = IntakeSubmitter(
+        ticket_system=ticket_system,
+        meta=meta_client,
+        worker_lookup=lookup_active_worker_by_phone,
+        update_log=update_media_intake,
+    )
     media_receiver = MediaReceiver(
         redis=redis,
         settings=settings,
-        meta=get_meta_client(settings),
+        meta=meta_client,
         already_handled=media_already_handled,
         record=record_media_intake,
+        on_received=intake_submitter.submit,
     )
     app.state.redis = redis
     app.state.conversation_flow = conversation_flow
