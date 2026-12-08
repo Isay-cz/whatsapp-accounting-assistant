@@ -17,6 +17,7 @@ from services.conversation import (
     lookup_active_worker_by_phone,
     record_ticket_creation,
 )
+from services.inbox import reprocess_pending
 from services.llm import get_extractor
 from services.meta import get_meta_client
 from services.ticket_system import get_ticket_system_client, worker_sync_loop
@@ -56,6 +57,16 @@ async def lifespan(app: FastAPI):
         recovered_buffers,
         recovered_sessions,
     )
+
+    # Mensajes que se guardaron y no alcanzaron a procesarse porque el proceso
+    # cayó (orden B7). Va después de los vigilantes: un mensaje que ya había
+    # entrado al buffer se repite ahí, y el bloque lo quita al cerrar. Nunca
+    # detiene el arranque: con la base caída, /health ya lo dirá.
+    try:
+        reprocessed = await reprocess_pending(conversation_flow)
+        logger.info("Mensajes sin procesar recuperados al iniciar: %s", reprocessed)
+    except Exception:
+        logger.exception("No se pudieron revisar los mensajes sin procesar al iniciar")
 
     # Poll de la whitelist contra el sistema de tickets (CLAUDE.md, decisión
     # #15). Es la única forma en que `workers` se mantiene al día: el sistema

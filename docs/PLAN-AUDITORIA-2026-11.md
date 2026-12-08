@@ -67,7 +67,7 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | B4 | Defaults de configuración: versión de Graph API, `DEBUG`, Redis con usuario | 🟢 | pareja: O4 de cgho-ops | **Hecha (2026-11-16)** |
 | B5 | Llave de idempotencia y candado al crear el ticket | 🟡 | pareja: O3 de cgho-ops | Hecha (2026-11-24) |
 | B6 | Validar las respuestas interactivas contra el paso | 🟢 | — | **Hecha (2026-11-16)** |
-| B7 | Deduplicación atómica y mensajes que no se pierden en un reinicio | 🟡 | — | Pendiente |
+| B7 | Deduplicación atómica y mensajes que no se pierden en un reinicio | 🟡 | — | Hecha (2026-12-08) |
 | B8 | Ventana de reintento tras un fallo; una sesión no pisa a otra | 🟡 | B5 | Pendiente |
 | B9 | `/health` que revisa Postgres y Redis; healthcheck en el compose | 🟢 | — | **Hecha (2026-11-16)** |
 | B10 | Canal de alertas de Meta (healthchecks.io, aprobado el 2026-11-12) | 🟢 | — | **Hecha (2026-11-16)**; falta dar de alta el check |
@@ -83,8 +83,8 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 Orden sugerido: B1, B2, B4, B6, B9, B10 (rápidas) → B3 → B5 → B7 → B8 →
 M1…M5 → B12, B13.
 
-**Estado al 2026-11-24.** Hechas las rápidas, B3 y B5 (con la O3 de
-cgho-ops, también hecha); sigue B7. Lo que cada orden hecha dejó para verificar con el servidor o el
+**Estado al 2026-12-08.** Hechas las rápidas, B3, B5 (con la O3 de
+cgho-ops, también hecha) y B7; sigue B8. Lo que cada orden hecha dejó para verificar con el servidor o el
 teléfono está en su apartado («Verificación humana»), y junto:
 
 1. Revisar el `.env` del servidor contra `.env.example` **antes** de desplegar:
@@ -339,6 +339,24 @@ buffer.
 **Pruebas nuevas.** Mismo `wamid` dos veces a la vez → 200 las dos y una sola
 fila. Fila sin `processed_at` al arrancar → se reprocesa y queda marcada. Bloque
 con un `wamid` repetido → el texto aparece una vez en la descripción.
+
+**Hecha el 2026-12-08** (migración `f3d9b2c7a481`, `services/inbox.py`,
+pruebas en `tests/test_inbox.py` y en `test_conversation_flow.py`). Lo que se
+decidió al hacerla:
+
+- Las filas que ya existían se dan por procesadas (`processed_at =
+  received_at`): sin eso, el primer arranque tras desplegar reprocesaría los
+  mensajes de la última hora.
+- Un mensaje sin marcar de hace más de una hora no se reprocesa (su buffer y
+  su sesión ya vencieron): solo se cuenta en el log.
+- Si falla el manejo, la fila se queda sin marcar y el siguiente arranque la
+  reintenta; un error al reprocesar un mensaje no detiene a los demás ni el
+  arranque.
+- La prueba de concurrencia hace lenta la consulta de la whitelist con
+  `pg_sleep` para que las dos entregas se crucen de verdad; con el webhook
+  anterior da 500.
+- `ticket_creations.created_at` quedó `NOT NULL` en la misma migración;
+  `workers.role` se deja (decisión del dueño del repo, 2026-12-08).
 
 **Anotado el 2026-11-16, para la migración de esta orden.** `alembic check`
 enseña una diferencia entre el modelo y la base: `ticket_creations.created_at`

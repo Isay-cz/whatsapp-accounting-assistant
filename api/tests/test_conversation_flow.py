@@ -665,3 +665,27 @@ async def test_sesion_de_una_version_anterior_recibe_su_llave_y_la_conserva(redi
     uuid.UUID(keys[0])
     assert keys == [saved["attempt_id"], saved["attempt_id"]]
     meta.send_text.assert_awaited_with("16315551215", "Ticket #501 creado")
+
+
+async def test_wamid_repetido_en_el_bloque_aparece_una_sola_vez(redis_client):
+    """Un mensaje puede entrar dos veces al buffer si el proceso cae después
+    de bufferizarlo y antes de marcarlo procesado: el arranque lo vuelve a
+    meter (orden B7). El bloque se queda con la primera aparición."""
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_flow(redis_client, worker)
+    phone = "16315551199"
+    bloque = [
+        BufferedMessage(wamid="wamid.a", body="necesito mi cfdi"),
+        BufferedMessage(wamid="wamid.b", body="de enero"),
+        BufferedMessage(wamid="wamid.a", body="necesito mi cfdi"),
+    ]
+
+    await flow.on_buffer_close(phone, bloque)
+    llm.extract_title.assert_awaited_once_with(["necesito mi cfdi", "de enero"])
+
+    # Cero coincidencias de cliente: pasa directo a prioridad.
+    await flow.handle_incoming_message(phone, "nadie")
+    await flow.handle_interactive_reply(phone, "media")
+    description = ticket_system.create_ticket.await_args.kwargs["description"]
+    assert description.count("necesito mi cfdi") == 1
+    assert recorder.await_args.args[0].wamids == ["wamid.a", "wamid.b"]

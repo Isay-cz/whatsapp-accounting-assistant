@@ -47,7 +47,7 @@ Bot que recibe mensajes de clientes reenviados por trabajadores del despacho ví
 7. **Fallback determinista si el LLM falla.** Si la llamada de extracción falla o tarda, el título cae a los primeros ~60 caracteres del mensaje crudo. La descripción (mensajes crudos concatenados, con el resumen de entidades antepuesto cuando lo hay — decisión #19) no depende del LLM para existir. La creación del ticket nunca queda bloqueada por una falla del LLM — la función de extracción nunca lanza excepción hacia arriba, degrada internamente.
 8. **`department_id` del ticket = departamento del trabajador que reenvía — pero el bot nunca lo maneja.** Se deriva enteramente server-side en el sistema de tickets a partir de `created_by`. El bot no manda `department_id`, no lo guarda localmente, no hace ninguna llamada de seguimiento para asociarlo — es responsabilidad exclusiva del otro sistema. Si queda mal asignado, se corrige después con el mecanismo de traspaso entre departamentos que ya existe ahí.
 9. **`priority` siempre se confirma por botones (alta/media/baja) con timeout de 1 minuto.** Si no contesta, se manda "media" por default — nunca se deja sin valor, porque la columna es `NOT NULL` del otro lado.
-10. **Deduplicación por `wamid`.** Meta reintenta entregas fallidas hasta 7 días con frecuencia decreciente — todo mensaje se verifica contra `raw_messages` antes de procesar.
+10. **Deduplicación por `wamid`.** Meta reintenta entregas fallidas hasta 7 días con frecuencia decreciente — todo mensaje se verifica contra `raw_messages` antes de procesar. **Desde la orden B7 (2026-12-08) es un solo `INSERT … ON CONFLICT (wamid) DO NOTHING RETURNING id`:** con `SELECT` y luego `INSERT`, dos entregas simultáneas del mismo mensaje terminaban en 500. Y como la fila se escribe antes de procesar, **`raw_messages.processed_at` se llena solo al terminar** (`services/inbox.py`): al arrancar, después de recuperar los vigilantes, se reprocesan en orden de llegada las filas de la última hora que se quedaron sin él (las más viejas solo se cuentan en el log), y el bloque del buffer quita los `wamid` repetidos al cerrar.
 11. **Responder 200 rápido, siempre.** El handler del webhook nunca hace trabajo pesado de forma síncrona (extracción LLM, llamadas al sistema de tickets) — se delega a background task.
 12. **Config de un solo mecanismo.** La versión anterior (Twilio) tenía tres formas distintas de cargar `.env` que no se comunicaban entre sí (interpolación de Compose, `env_file` de pydantic inalcanzable dentro del contenedor, y un parche manual en `alembic/env.py`) — de ahí que hoy sea una sola fuente de verdad, sin excepciones.
 13. **Sin interfaz de gestión de tickets ni dashboard ejecutivo en este repo.** Quedaron redundantes con las vistas Operación/Dirección del sistema de tickets y se eliminaron del roadmap original.
@@ -80,6 +80,7 @@ whatsapp-bot/
 │   │   ├── orm.py               # Worker, RawMessage, TicketCreation — únicamente
 │   │   └── schemas.py           # Pydantic: extracción, replies interactivos
 │   ├── services/
+│   │   ├── inbox.py              # procesa un mensaje ya guardado; processed_at y reproceso al arrancar (decisión #10)
 │   │   ├── meta/                 # cliente Graph API: texto, listas, botones
 │   │   ├── llm/                  # extracción — interfaz única, proveedor intercambiable.
 │   │   │                         # entities.py: regla verbatim (decisión #19)
@@ -110,7 +111,7 @@ whatsapp-bot/
 
 ## Flujo end-to-end (v1)
 
-1. Webhook recibe mensaje → valida firma de Meta → valida whitelist (`workers`) → guarda `raw_message` (idempotente por `wamid`) → responde 200.
+1. Webhook recibe mensaje → valida firma de Meta → valida whitelist (`workers`) → guarda `raw_message` (idempotente por `wamid`, decisión #10) → responde 200. El procesamiento sale en segundo plano y marca `processed_at` al terminar; lo que se quedó sin marcar por una caída se reprocesa al arrancar.
 2. Buffer en Redis (TTL 30-60s por trabajador) agrupa mensajes consecutivos del mismo remitente.
 3. Al cerrar la ventana: una llamada a `deepseek-v4-flash` genera el título **y las entidades** (con fallback determinista si falla — el fallback no trae entidades).
 4. Se pregunta "¿Cliente?" (texto libre) → `GET /internal/clients/search` (máximo 9 resultados) → lista interactiva con las coincidencias + opción fija "Sin cliente" → timeout → `client_id = null` si no contesta. **Siempre se pregunta, incluso con una sola coincidencia**: escogerla automáticamente sería adivinar (decisión #5). Con cero coincidencias se pasa directo a prioridad — una lista de un solo elemento no aporta nada.

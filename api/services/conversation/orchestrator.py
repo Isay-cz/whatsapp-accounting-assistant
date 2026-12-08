@@ -58,6 +58,22 @@ NO_EXTERNAL_USER_TEXT = (
 )
 
 
+def _without_repeated_wamids(messages: list[BufferedMessage]) -> list[BufferedMessage]:
+    """Un mensaje puede entrar dos veces al buffer: si el proceso cae después
+    de bufferizarlo y antes de marcarlo procesado, el arranque lo vuelve a
+    meter (orden B7). Se queda la primera aparición; los que no traen `wamid`
+    (formato viejo del buffer) no se tocan."""
+    seen: set[str] = set()
+    unique: list[BufferedMessage] = []
+    for message in messages:
+        if message.wamid:
+            if message.wamid in seen:
+                continue
+            seen.add(message.wamid)
+        unique.append(message)
+    return unique
+
+
 def _client_option(client_id: str, name: str) -> dict[str, str]:
     """Fila de la lista para un cliente. WhatsApp rechaza el mensaje completo
     si un título pasa de su límite, así que el nombre se recorta; cuando se
@@ -164,6 +180,7 @@ class ConversationFlow:
     # -- Cierre de buffer -------------------------------------------------
 
     async def on_buffer_close(self, phone: str, messages: list[BufferedMessage]) -> None:
+        messages = _without_repeated_wamids(messages)
         worker = await self._worker_lookup(phone)
         if worker is None:
             logger.warning(

@@ -63,6 +63,10 @@ class RawMessage(Base):
         ForeignKey("ticket_creations.id")
     )
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+    # Se llena cuando el mensaje terminó de procesarse (entró al buffer o se
+    # atendió la respuesta). Una fila sin él es un mensaje que se guardó y no
+    # se procesó porque el proceso cayó: el arranque lo reprocesa (orden B7).
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     worker: Mapped["Worker"] = relationship(back_populates="raw_messages")
     ticket_creation: Mapped["TicketCreation | None"] = relationship(

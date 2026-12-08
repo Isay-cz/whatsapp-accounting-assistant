@@ -3,17 +3,17 @@ import logging
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse
-from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Settings, get_settings
 from core.security import verify_meta_signature
 from database import get_db
-from models.orm import RawMessage, Worker
-from models.schemas import InteractiveReply
+from models.orm import RawMessage
 from services.alerts import AlertNotifier
 from services.conversation import ConversationFlow
 from services.conversation.deps import active_worker_by_phone_stmt
+from services.inbox import message_body, process_message
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -130,10 +130,6 @@ async def _handle_messages(
         if not wamid or not from_number:
             continue  # payload incompleto — no hay nada seguro que hacer con él
 
-        existing = await db.execute(select(RawMessage).where(RawMessage.wamid == wamid))
-        if existing.scalar_one_or_none() is not None:
-            continue  # ya procesado — Meta reintenta entregas hasta 7 días
-
         result = await db.execute(
             active_worker_by_phone_stmt(from_number)
         )
@@ -142,55 +138,30 @@ async def _handle_messages(
             logger.info("Número no autorizado intentó enviar mensaje: %s", from_number)
             continue
 
-        raw_message = RawMessage(
-            worker_id=worker.id,
-            wamid=wamid,
-            body=_message_body(message),
-            payload=message,
-        )
-        db.add(raw_message)
-        await db.commit()
-
-        background_tasks.add_task(_process_message, from_number, message, conversation_flow)
-
-
-def _message_body(message: dict) -> str:
-    msg_type = message.get("type")
-    if msg_type == "text":
-        return message.get("text", {}).get("body", "")
-    if msg_type == "interactive":
-        reply = _parse_interactive_reply(message)
-        return reply.title if reply else ""
-    return ""
-
-
-def _parse_interactive_reply(message: dict) -> InteractiveReply | None:
-    interactive = message.get("interactive", {}) or {}
-    reply_type = interactive.get("type")
-    reply_data = interactive.get(reply_type) if reply_type else None
-    if not reply_type or not reply_data or not reply_data.get("id"):
-        return None
-    return InteractiveReply(type=reply_type, id=reply_data["id"], title=reply_data.get("title", ""))
-
-
-async def _process_message(phone: str, message: dict, conversation_flow: ConversationFlow) -> None:
-    """Trabajo pesado (LLM, llamadas al sistema de tickets) fuera del ciclo
-    request/response del webhook."""
-    msg_type = message.get("type")
-    if msg_type == "text":
-        text = message.get("text", {}).get("body", "").strip()
-        if text:
-            # El wamid viaja hasta el buffer para poder vincular después esta
-            # fila de `raw_messages` con el ticket que genere (decisión #20).
-            await conversation_flow.handle_incoming_message(
-                phone, text, wamid=message.get("id")
+        # Deduplicación por `wamid` en un solo paso (decisión #10, orden B7):
+        # con SELECT y luego INSERT, dos entregas simultáneas del mismo
+        # mensaje pasaban las dos la consulta y la segunda moría en 500 por el
+        # índice único. Sin fila devuelta, ya estaba: Meta reintenta entregas
+        # hasta 7 días.
+        inserted = await db.execute(
+            pg_insert(RawMessage)
+            .values(
+                worker_id=worker.id,
+                wamid=wamid,
+                body=message_body(message),
+                payload=message,
             )
-    elif msg_type == "interactive":
-        reply = _parse_interactive_reply(message)
-        if reply:
-            await conversation_flow.handle_interactive_reply(phone, reply.id)
-    else:
-        logger.info("Tipo de mensaje sin manejar: %s", msg_type)
+            .on_conflict_do_nothing(index_elements=[RawMessage.wamid])
+            .returning(RawMessage.id)
+        )
+        is_new = inserted.scalar_one_or_none() is not None
+        await db.commit()
+        if not is_new:
+            continue
+
+        # La fila queda sin `processed_at` hasta que `process_message`
+        # termina: si el proceso cae antes, el arranque la reprocesa.
+        background_tasks.add_task(process_message, from_number, message, conversation_flow)
 
 
 def _handle_quality_update(
