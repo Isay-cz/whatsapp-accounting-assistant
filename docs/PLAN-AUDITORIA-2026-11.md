@@ -76,7 +76,7 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | B13 | Imagen sin root | 🟡 | B3 | Pendiente |
 | M1 | Recibir medios: webhook, descarga de Meta y bitácora | 🟡 | B1, B7 | Hecha (2026-12-08); falta confirmar con el teléfono el host de descarga y la forma del SHA |
 | M2 | Subir el archivo y crear el borrador en el sistema de tickets | 🟡 | M1, F1 de cgho-ops | Hecha (2026-12-08) |
-| M3 | Conversación: cliente y tipo | 🟡 | M2 | Pendiente |
+| M3 | Conversación: cliente y tipo | 🟡 | M2 | Hecha (2026-12-08) |
 | M4 | Extracción con Claude Haiku | 🟡 | M2 | Pendiente |
 | M5 | Prueba de humo con medios y con el teléfono real | 🟡 | M3, M4 | Pendiente |
 
@@ -84,7 +84,8 @@ Orden sugerido: B1, B2, B4, B6, B9, B10 (rápidas) → B3 → B5 → B7 → B8 �
 M1…M5 → B12, B13.
 
 **Estado al 2026-12-08.** Hechas las rápidas, B3, B5 (con la O3 de
-cgho-ops, también hecha), B7, B8, M1 y M2; sigue M3 (la conversación). Lo que cada orden hecha dejó para verificar con el servidor o el
+cgho-ops, también hecha), B7, B8, M1, M2 y M3; sigue M4 (espera la llave de
+Anthropic y el aviso de privacidad para encenderse; se puede construir apagada). Lo que cada orden hecha dejó para verificar con el servidor o el
 teléfono está en su apartado («Verificación humana»), y junto:
 
 1. Revisar el `.env` del servidor contra `.env.example` **antes** de desplegar:
@@ -727,6 +728,26 @@ del token, cuerpo crudo, JSON). `422` del servidor → `failed` y aviso.
 **Pruebas.** Flujo completo de un archivo; tanda de tres con una sola pregunta;
 los dos vencimientos; texto que llega durante la espera de cliente se toma como
 la respuesta; sesión de tickets activa al llegar un medio.
+
+**Hecha el 2026-12-08** (`services/media/batch.py`, la conversación en
+`services/conversation/orchestrator.py`, pruebas en
+`test_intake_conversation.py` y `test_intake_submitter.py`). Lo que se decidió
+al hacerla:
+
+- **La pregunta de cliente es la de los tickets**, sin copiarla: después del
+  cliente, `_after_client` decide por `kind` si sigue la prioridad o el tipo.
+  Las sesiones nuevas de ticket guardan `kind: "ticket"` explícito.
+- **La tanda solo guarda lo necesario para crear el borrador** (el archivo ya se
+  subió en M2): `sha256`, nombre, pie de foto, lectura y la persona.
+- **Lo que pasa del tope de 10 se vuelve otra tanda**, con su propia pregunta.
+- **Si un bloque de texto reemplaza una tanda** (la regla de B8), sus borradores
+  se crean con el cliente que ya se hubiera escogido y como `desconocido`, en
+  vez de registrarse como ticket fallido.
+- **Una sola confirmación por tanda** («Enviados a Finanzas para verificación
+  (C-31, C-32)»), que cuenta los repetidos y las fallas sin detener a los
+  demás.
+- El tipo vence con la misma espera que la prioridad
+  (`PRIORITY_RESPONSE_TIMEOUT_SECONDS`).
 
 #### M4 — Extracción con Claude Haiku 🟡
 
