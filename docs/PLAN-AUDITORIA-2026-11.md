@@ -867,8 +867,12 @@ prueba en `test_meta_media.py`). Lo que se decidió al hacerlas:
 - **`setup` espera a que el bot responda** por el proxy y muestra su log si no;
   con `all`, `teardown` corre aunque `setup` falle.
 
-**No se pudo correr completa en local:** el bot de desarrollo no conecta a la
-base (la contraseña de `bot_role` en el Postgres de cgho-ops no coincide con la
-del `.env` del bot; es del entorno, no de esta orden). Se comprobó que `setup`
+**No se pudo correr completa en local:** el bot de desarrollo no conectaba a la
+base. Se creyó que era la contraseña de `bot_role`; el 2026-12-10 se vio que el
+rol y `bot_db` nunca se habían creado en el Postgres de desarrollo de cgho-ops
+(Postgres contesta «password authentication failed» también cuando el rol no
+existe). Ya se crearon con `ops/create-bot-db.sh`; ahora el bot de desarrollo
+se detiene en B1 por los cuatro secretos de Meta vacíos. Es del entorno, no de
+esta orden. Se comprobó que `setup`
 lo detecta y que `teardown` deja todo como estaba. Correrla cuando el bot de
 desarrollo arranque, o en el servidor.
