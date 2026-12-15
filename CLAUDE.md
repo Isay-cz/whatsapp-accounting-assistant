@@ -8,6 +8,8 @@ Bot que recibe mensajes de clientes reenviados por trabajadores del despacho ví
 
 `docs/PLAN-AUDITORIA-2026-11.md`: las órdenes de trabajo que salieron de la auditoría de noviembre de 2026 — endurecimiento (`B1`–`B13`) y recepción de comprobantes por WhatsApp para Finanzas (`M1`–`M5`). **Una orden por sesión**; su §0 dice cómo trabajar cada una. El contrato de lo nuevo en `/internal` manda desde `cgho-ops/docs/PLAN-AUDITORIA-2026-11.md` §2.4.
 
+El estado de todo (hecho, por cerrar, siguiente, pendientes que bloquean) está en `docs/ROADMAP.md`: leerlo antes de planear y actualizarlo en el mismo commit que termina una orden.
+
 ## Qué hace y qué no hace
 
 **Hace:** recibe webhooks de WhatsApp Cloud API, valida whitelist de trabajadores, agrupa mensajes en bloques (buffer/debounce), extrae un título vía LLM, pregunta cliente y prioridad por WhatsApp, crea el ticket vía API del sistema de tickets, confirma al trabajador.
@@ -103,6 +105,7 @@ whatsapp-bot/
 ├── .env.example
 ├── docs/
 │   ├── PLAN-AUDITORIA-2026-11.md # plan vigente (órdenes B* y M*)
+│   ├── ROADMAP.md                # estado: hecho, por cerrar, siguiente
 │   ├── whatsapp-webhook-reference.md
 │   └── bot-diseno-flujo-cliente.md  # diseño inicial; lo vigente son las decisiones de este archivo
 └── CLAUDE.md
