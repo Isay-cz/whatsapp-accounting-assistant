@@ -99,19 +99,23 @@ En el orden sugerido del plan:
 
 ## Hallazgos abiertos
 
-Ninguno anotado todavía en `CLAUDE.md` ni en el plan. Lo que encuentre una
-revisión y no sea una orden del plan se anota aquí, con su arreglo si ya está
-claro.
+Lo que encuentre una revisión y no sea una orden del plan se anota aquí, con su
+arreglo si ya está claro.
+
+- **Que toda alerta de Meta notifique** (plan, B10, «Queda por decidir»;
+  aprobado por Isai el 2026-12-15 para que lo tome una corrida nocturna). Hoy,
+  tras la primera alerta el check de healthchecks.io se queda en rojo y la
+  siguiente no notifica hasta regresarlo a verde a mano. **Arreglo:** en
+  `services/alerts/`, mandar un ping de éxito a `<ALERTS_HEALTHCHECK_URL>` justo
+  antes de cada `/fail`, sin que `notify` deje de ser «nunca lanza, en segundo
+  plano»; con su prueba. Cambia la decisión #22 de `CLAUDE.md` (su «Consecuencia
+  operativa»), que se actualiza en el mismo commit, igual que el plan.
 
 ## Ideas anotadas (no aprobadas)
 
 - **Sugerir `recur_template_id`** al crear un ticket, cuando esa función exista
   del lado del sistema de tickets; siempre como sugerencia que el trabajador
   confirma (`CLAUDE.md`, v1.5).
-- **Que toda alerta de Meta notifique** (plan, B10, «Queda por decidir»): hoy,
-  tras la primera alerta el check se queda en rojo y la siguiente no notifica
-  hasta regresarlo a verde a mano. La alternativa, un ping de éxito antes de cada
-  `/fail`, cambia lo aprobado.
 
 ## Pendientes que bloquean
 
