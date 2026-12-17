@@ -87,8 +87,9 @@ class Settings(BaseSettings):
     # Por trabajador y por hora: acota el costo del modelo y el disco del otro lado.
     media_max_per_hour: int = 20
     # La tanda de comprobantes (M3): varios archivos seguidos dentro de esta ventana
-    # se preguntan juntos. Más corta que la del texto: reenviar fotos es rápido.
-    media_batch_seconds: int = 15
+    # se preguntan juntos. Más corta que la del texto: reenviar fotos es rápido, y
+    # mientras un archivo se sigue subiendo o leyendo la tanda no cierra igual.
+    media_batch_seconds: int = 5
 
     # Sistema de tickets (CGHO Sistema de Tickets)
     internal_api_token: str = ""
