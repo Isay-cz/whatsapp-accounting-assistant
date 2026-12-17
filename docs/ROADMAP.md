@@ -9,7 +9,7 @@ el estado. El detalle de cada orden (`B*`, `M*`) está en
 `docs/PLAN-AUDITORIA-2026-11.md`; lo del sistema de tickets, en el ROADMAP de
 cgho-ops.
 
-Última revisión: 2026-12-17 (B13 hecha; la prueba con el teléfono de M5 pasó; M6 hecha en `bandeja` y la ventana de la tanda en 5 s).
+Última revisión: 2026-12-17 (B13 hecha y vista en el servidor; M5 y M6 probadas con el teléfono, la ventana de la tanda en 5 s y `bandeja` fusionada a `main`).
 
 - [Hecho](#hecho)
 - [Por cerrar](#por-cerrar)
@@ -66,6 +66,9 @@ De esa prueba, el 2026-12-17: la ventana de la tanda bajó de 15 a 5 s
 (`MEDIA_BATCH_SECONDS`), y **M6, la pista de cliente**: lo que el trabajador
 escribe con la tanda abierta ya no se vuelve un ticket, es el texto con el que se
 busca el cliente, y la pregunta sale directo con la lista (decisión #24).
+Probada con el teléfono en la VM con `v0.1.0-rc2` el mismo día (el nombre
+escrito enseguida, en el pie, con error de dedo y una foto sola), con la prueba
+de humo otra vez en 65/65. `bandeja` se fusionó a `main` después.
 
 ## Por cerrar
 
@@ -86,16 +89,13 @@ Lo hace una persona, con el servidor o con el teléfono; no el código.
   - dos toques rápidos a la misma prioridad dan un ticket y una confirmación
     (B5).
 
-  - M6 (en `bandeja`, con el siguiente `rc`): una foto con el nombre escrito
-    enseguida (sale la lista), con el nombre en el pie, con un nombre mal escrito
-    («No encontré…») y una foto sola (pregunta normal).
-
-  El nombre largo de B2 y la parte 3 de M5 ya pasaron (2026-12-17, ver Hecho).
+  El nombre largo de B2, la parte 3 de M5 y M6 ya pasaron (2026-12-17, ver Hecho).
 - **Con el servidor:** `tickets.source_ref` lleno en lo que crea el bot, ya con
   la 0026 de cgho-ops (B5); `docker compose ps` enseña el contenedor `healthy` y
   el latido de cgho-ops manda `/fail` si se detiene Redis (B9).
-  Con el siguiente tag, la imagen sin root (B13) arranca, migra y da `/health`
-  en verde, y un comprobante con el teléfono pasa igual que con `rc1`.
+  La imagen sin root (B13) ya se vio en el servidor de pruebas con `rc2`
+  (2026-12-17): arranca como uid 10001, migra, da `/health` en verde y los
+  comprobantes con el teléfono pasan igual que con `rc1`.
 
 ## Siguiente
 

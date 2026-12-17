@@ -62,7 +62,7 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | Orden | Qué | Dif. | Depende de | Estado |
 |---|---|---|---|---|
 | B1 | El arranque falla sin secretos; firma con secreto vacío siempre inválida | 🟢 | — | **Hecha (2026-11-16)** |
-| B2 | Títulos de botones y listas dentro del límite de WhatsApp | 🟢 | — | **Hecha (2026-11-16)**; falta la prueba con el teléfono |
+| B2 | Títulos de botones y listas dentro del límite de WhatsApp | 🟢 | — | **Hecha (2026-11-16)**; probada con el teléfono (2026-12-17) |
 | B3 | CI con pruebas, `:latest` solo por tag, imagen sin `--reload` | 🟡 | — | **Hecha (2026-11-16)**; falta verla correr en GitHub y empujar el primer tag |
 | B4 | Defaults de configuración: versión de Graph API, `DEBUG`, Redis con usuario | 🟢 | pareja: O4 de cgho-ops | **Hecha (2026-11-16)** |
 | B5 | Llave de idempotencia y candado al crear el ticket | 🟡 | pareja: O3 de cgho-ops | Hecha (2026-11-24) |
@@ -73,13 +73,13 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | B10 | Canal de alertas de Meta (healthchecks.io, aprobado el 2026-11-12) | 🟢 | — | **Hecha (2026-11-16)**; falta dar de alta el check |
 | B11 | Documentación al día | 🟢 | — | **Hecha (2026-11-12)** |
 | B12 | Dependencias: Dependabot y foto del contrato | 🟡 | O8 de cgho-ops | Pendiente |
-| B13 | Imagen sin root | 🟡 | B3 | Hecha (2026-12-16); falta verla arrancar en el servidor |
+| B13 | Imagen sin root | 🟡 | B3 | **Hecha (2026-12-16)**; vista en el servidor de pruebas con `rc2` (2026-12-17) |
 | M1 | Recibir medios: webhook, descarga de Meta y bitácora | 🟡 | B1, B7 | Hecha (2026-12-08); host y forma del SHA confirmados con el teléfono (2026-12-10) |
 | M2 | Subir el archivo y crear el borrador en el sistema de tickets | 🟡 | M1, F1 de cgho-ops | Hecha (2026-12-08) |
 | M3 | Conversación: cliente y tipo | 🟡 | M2 | Hecha (2026-12-08) |
 | M4 | Extracción con Claude Haiku | 🟡 | M2 | Hecha (2026-12-08), apagada; encenderla espera la llave y el aviso de privacidad |
 | M5 | Prueba de humo con medios y con el teléfono real | 🟡 | M3, M4 | **Hecha**: partes 1 y 2 (2026-12-08), parte 3 con el teléfono y prueba de humo en la VM, 65/65 (2026-12-17) |
-| M6 | Pista de cliente: el nombre escrito con la tanda abierta | 🟡 | M3 | Hecha (2026-12-17); falta la prueba con el teléfono |
+| M6 | Pista de cliente: el nombre escrito con la tanda abierta | 🟡 | M3 | **Hecha y probada con el teléfono (2026-12-17)** |
 
 Orden sugerido: B1, B2, B4, B6, B9, B10 (rápidas) → B3 → B5 → B7 → B8 →
 M1…M5 → B12, B13.
@@ -523,8 +523,10 @@ existe y escribir en `/app` falla con «Permission denied». También arranca co
 el bind mount y `--reload` de `docker-compose.yml`. Nada del bot escribe en
 disco hoy, tampoco lo de `bandeja` (M1 descarga los medios a memoria).
 
-**Verificación humana pendiente.** Ver arrancar la imagen en el servidor con el
-siguiente tag (migración y `/health` en verde).
+**Verificación humana hecha el 2026-12-17** con `v0.1.0-rc2` en la VM de pruebas:
+corre como uid 10001, migra, `/health` en verde y los comprobantes con el
+teléfono pasan. Lo único que rompió fue la prueba de humo, que sacaba el PDF de
+ejemplo de `tests/` dentro de la imagen; ahora vive en `scripts/`.
 
 ---
 
@@ -946,7 +948,8 @@ sigue su camino; la búsqueda que falla; el archivo que no entra suelta la pista
 con su `wamid`; lo que llega mientras sale la pregunta es la respuesta; y el
 arranque devuelve las pistas sin tanda.
 
-**Verificación humana (pendiente, con el siguiente `rc`).** Con el teléfono: una
-foto con el nombre escrito enseguida (sale la lista), una foto con el nombre en
-el pie, un nombre con error de dedo («No encontré…») y una foto sola (pregunta
-normal).
+**Verificación humana hecha el 2026-12-17** con `v0.1.0-rc2` en la VM: una foto
+con el nombre escrito enseguida (sale la lista), una con el nombre en el pie,
+un nombre con error de dedo («No encontré…») y una foto sola (pregunta normal),
+todo bien. La prueba de humo pasó otra vez completa (65/65), ya con el
+comprobante de ejemplo en `scripts/`.
