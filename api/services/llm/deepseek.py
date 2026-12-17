@@ -6,7 +6,7 @@ import httpx
 
 from .base import ExtractionResult
 from .entities import validate_entities
-from .fallback import fallback_title
+from .fallback import clamp_title, fallback_title
 
 logger = logging.getLogger(__name__)
 
@@ -84,4 +84,6 @@ class DeepSeekExtractor:
             # malformadas se pierden ellas, no el título — que es lo único
             # sin lo cual no se puede abrir el ticket.
             entities = validate_entities(payload.get("entities"), raw_text)
-            return title.strip(), entities
+            # El prompt pide 80 caracteres, pero nada obliga al modelo: el tope
+            # real lo pone el sistema de tickets (ver `clamp_title`).
+            return clamp_title(title), entities
