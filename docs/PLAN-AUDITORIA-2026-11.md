@@ -8,7 +8,7 @@ el contrato, manda aquel.**
 
 - [0. Cómo usar este plan](#0-cómo-usar-este-plan)
 - [1. Endurecimiento (órdenes B1–B13)](#1-endurecimiento)
-- [2. Comprobantes por WhatsApp (órdenes M1–M5)](#2-comprobantes-por-whatsapp)
+- [2. Comprobantes por WhatsApp (órdenes M1–M6)](#2-comprobantes-por-whatsapp)
 
 ---
 
@@ -74,11 +74,12 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | B11 | Documentación al día | 🟢 | — | **Hecha (2026-11-12)** |
 | B12 | Dependencias: Dependabot y foto del contrato | 🟡 | O8 de cgho-ops | Pendiente |
 | B13 | Imagen sin root | 🟡 | B3 | Pendiente |
-| M1 | Recibir medios: webhook, descarga de Meta y bitácora | 🟡 | B1, B7 | Hecha (2026-12-08); falta confirmar con el teléfono el host de descarga y la forma del SHA |
+| M1 | Recibir medios: webhook, descarga de Meta y bitácora | 🟡 | B1, B7 | Hecha (2026-12-08); host y forma del SHA confirmados con el teléfono (2026-12-10) |
 | M2 | Subir el archivo y crear el borrador en el sistema de tickets | 🟡 | M1, F1 de cgho-ops | Hecha (2026-12-08) |
 | M3 | Conversación: cliente y tipo | 🟡 | M2 | Hecha (2026-12-08) |
 | M4 | Extracción con Claude Haiku | 🟡 | M2 | Hecha (2026-12-08), apagada; encenderla espera la llave y el aviso de privacidad |
-| M5 | Prueba de humo con medios y con el teléfono real | 🟡 | M3, M4 | Partes 1 y 2 hechas (2026-12-08); falta la prueba con el teléfono |
+| M5 | Prueba de humo con medios y con el teléfono real | 🟡 | M3, M4 | **Hecha**: partes 1 y 2 (2026-12-08), parte 3 con el teléfono y prueba de humo en la VM, 65/65 (2026-12-17) |
+| M6 | Pista de cliente: el nombre escrito con la tanda abierta | 🟡 | M3 | Hecha (2026-12-17); falta la prueba con el teléfono |
 
 Orden sugerido: B1, B2, B4, B6, B9, B10 (rápidas) → B3 → B5 → B7 → B8 →
 M1…M5 → B12, B13.
@@ -876,3 +877,61 @@ se detiene en B1 por los cuatro secretos de Meta vacíos. Es del entorno, no de
 esta orden. Se comprobó que `setup`
 lo detecta y que `teardown` deja todo como estaba. Correrla cuando el bot de
 desarrollo arranque, o en el servidor.
+
+**Parte 3 hecha el 2026-12-17** en la VM de prueba (`rc1`, con la lectura de
+Haiku prendida ahí a propósito): PDF, XML de CFDI, foto de ticket, captura de
+transferencia, sticker (contesta qué se acepta), archivo de más de 10 MB
+(rechazado), tres fotos seguidas (una tanda), duplicados detectados y un cliente
+de nombre largo, todo bien. La prueba de humo pasó completa (65/65). De esa
+prueba salieron dos cambios: la ventana de la tanda bajó de 15 a 5 s (con dos
+comprobantes leídos, la pregunta llega en unos 10 s) y la orden M6.
+
+#### M6 — Pista de cliente 🟡
+
+**Problema (visto con el teléfono el 2026-12-17).** El trabajador manda la foto y
+escribe el nombre del cliente antes de que el bot pregunte. Ese texto entraba al
+buffer de texto como un mensaje nuevo: la tanda cerraba y preguntaba «¿De qué
+cliente es?», nadie contestaba (ya se había contestado), y el texto acababa
+siendo un ticket con el nombre del cliente por título.
+
+**Cambio.**
+
+1. **La tanda cuenta como abierta desde que llega el mensaje del archivo**, antes
+   de bajarlo: `inbox` sube el contador de pendientes (`media_arriving`) y lo
+   baja al terminar, también si el archivo se rechaza o falla (`media_settled`).
+   Sigue abierta mientras espera sus 5 s y mientras sale la pregunta (marca
+   `bot:closing:media_batch:*`, que pone el vigilante).
+2. **Un texto con la tanda abierta y sin otra conversación es pista**, no ticket:
+   se guarda en `bot:hint:media_batch:{teléfono}` con su `wamid` y dura lo que la
+   tanda. Con otra conversación en curso, el texto es de ella, como siempre.
+3. **Al cerrar, se busca el cliente con la pista**: los textos (el más reciente
+   primero) y después los pies de foto, hasta tres búsquedas. Con coincidencias,
+   la pregunta ya es la lista («Recibí 2 comprobantes. ¿De cuál de estos clientes
+   son?», con «Sin cliente»); se confirma siempre (decisión #5). Un texto sin
+   coincidencias se dice («No encontré un cliente «…»») y se pregunta normal; un
+   pie de foto sin coincidencias no se menciona (puede ser «pago de la luz»). Si
+   la búsqueda falla, se pregunta normal.
+4. **Nada se pierde:** si el archivo no forma tanda (rechazado, falló la subida),
+   las pistas vuelven al buffer con su `wamid` y siguen su camino; si la tanda se
+   crea sin preguntar (otra conversación), también; lo que llega mientras sale la
+   pregunta entra como respuesta; y al arrancar, las pistas de un teléfono sin
+   tanda vuelven al buffer.
+
+**Fuera, a propósito.** El texto mandado **antes** del archivo sigue siendo un
+ticket: cubrirlo pide sacar mensajes de un buffer que puede estar cerrando. Un
+pendiente sin relación mandado justo después de una foto se toma como pista; como
+no encuentra cliente, el bot lo dice y el trabajador lo vuelve a mandar. No se
+convierte en ticket para no repetir el ticket vacío con un nombre mal escrito.
+
+**Pruebas.** `tests/test_client_hint.py`: el nombre durante la descarga y con la
+tanda esperando saca la lista sin «Escribe el nombre»; sin coincidencias se dice;
+la pista más reciente primero; el pie de foto, y el texto le gana; un pie que no
+es cliente no dice «No encontré»; sin tanda o con otra conversación el texto
+sigue su camino; la búsqueda que falla; el archivo que no entra suelta la pista
+con su `wamid`; lo que llega mientras sale la pregunta es la respuesta; y el
+arranque devuelve las pistas sin tanda.
+
+**Verificación humana (pendiente, con el siguiente `rc`).** Con el teléfono: una
+foto con el nombre escrito enseguida (sale la lista), una foto con el nombre en
+el pie, un nombre con error de dedo («No encontré…») y una foto sola (pregunta
+normal).

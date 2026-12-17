@@ -14,6 +14,10 @@ el borrador (`IntakeSubmitter.upload`), nunca el archivo: ese ya se subió.
 - **Con un archivo del mismo teléfono todavía subiéndose o leyéndose** (M4: la
   lectura tarda segundos), el cierre se pospone igual: tres fotos reenviadas
   juntas siguen siendo una sola pregunta aunque una tarde más en leerse.
+- **La pista de cliente** (orden M6): lo que el trabajador escribe con la tanda
+  abierta se guarda aquí (`push_hint`) y quien cierra la tanda lo usa para buscar
+  el cliente. «Abierta» va desde que llega el mensaje del archivo (el contador de
+  pendientes se sube antes de bajarlo) hasta que la pregunta ya salió (`closing`).
 """
 
 import asyncio
@@ -27,10 +31,13 @@ from redis.asyncio import Redis
 from services.buffer._tasks import track
 from services.buffer.keys import (
     KEY_PREFIX,
+    media_batch_closing_key,
+    media_batch_hint_key,
     media_batch_key,
     media_batch_lock_key,
     media_batch_marker_key,
     media_batch_pending_key,
+    phone_from_media_batch_hint_key,
     phone_from_media_batch_key,
 )
 
@@ -42,6 +49,9 @@ MAX_HOLDS = 20  # 5 minutos
 _STORAGE_SAFETY_MARGIN_SECONDS = 30
 # Por si el proceso muere con un archivo a medias: el contador no se queda pegado.
 PENDING_TTL_SECONDS = 120
+# Lo que puede tardar en salir la pregunta (una búsqueda de cliente y el mensaje a
+# Meta). Si el proceso muere a medias, la marca se va sola.
+CLOSING_TTL_SECONDS = 30
 
 OnBatchClose = Callable[[str, list[dict]], Awaitable[None]]
 HoldClose = Callable[[str], Awaitable[bool]]
@@ -51,11 +61,59 @@ async def push_item(redis: Redis, phone: str, item: dict, ttl_seconds: int) -> N
     """Agrega un archivo a la tanda en curso; cada archivo nuevo reinicia la espera."""
     key = media_batch_key(phone)
     await redis.rpush(key, json.dumps(item))
-    # Lo que dura la tanda guardada: su espera, más toda la espera por otra
-    # conversación, más el margen. Redis pide segundos enteros.
-    keep = ttl_seconds + _STORAGE_SAFETY_MARGIN_SECONDS + math.ceil(HOLD_SECONDS * MAX_HOLDS)
-    await redis.expire(key, keep)
+    await redis.expire(key, _keep_seconds(ttl_seconds))
     await redis.set(media_batch_marker_key(phone), "1", ex=ttl_seconds)
+
+
+def _keep_seconds(ttl_seconds: int) -> int:
+    """Lo que dura guardada una tanda (y su pista): su espera, más toda la espera
+    por otra conversación, más el margen. Redis pide segundos enteros."""
+    return ttl_seconds + _STORAGE_SAFETY_MARGIN_SECONDS + math.ceil(HOLD_SECONDS * MAX_HOLDS)
+
+
+async def is_open(redis: Redis, phone: str) -> bool:
+    """Hay un archivo en camino, una tanda esperando o una pregunta saliendo."""
+    if await has_pending(redis, phone):
+        return True
+    return bool(
+        await redis.exists(media_batch_key(phone), media_batch_closing_key(phone))
+    )
+
+
+async def push_hint(
+    redis: Redis, phone: str, text: str, wamid: str | None, ttl_seconds: int
+) -> None:
+    """Guarda un texto como pista de cliente de la tanda abierta (orden M6)."""
+    key = media_batch_hint_key(phone)
+    await redis.rpush(key, json.dumps({"text": text, "wamid": wamid}))
+    await redis.expire(key, _keep_seconds(ttl_seconds))
+
+
+async def pop_hints(redis: Redis, phone: str) -> list[dict]:
+    """Saca las pistas en el orden en que llegaron; las borra en la misma operación."""
+    key = media_batch_hint_key(phone)
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.lrange(key, 0, -1)
+        pipe.delete(key)
+        raw, _ = await pipe.execute()
+    hints = []
+    for entry in raw:
+        try:
+            hint = json.loads(entry)
+        except Exception:
+            logger.warning("Pista de cliente ilegible; se descarta")
+            continue
+        if isinstance(hint, dict) and (hint.get("text") or "").strip():
+            hints.append(hint)
+    return hints
+
+
+async def phones_with_hints(redis: Redis) -> list[str]:
+    """Para el arranque: los teléfonos con pistas guardadas."""
+    return [
+        phone_from_media_batch_hint_key(key)
+        async for key in redis.scan_iter(match=f"{KEY_PREFIX}hint:media_batch:*")
+    ]
 
 
 async def mark_pending(redis: Redis, phone: str) -> None:
@@ -120,7 +178,14 @@ async def _watch(
             for item in rest:
                 await push_item(redis, phone, item, ttl_seconds)
         if batch:
-            await on_close(phone, batch)
+            # Mientras sale la pregunta, la tanda ya no está en Redis pero sigue
+            # «abierta»: un texto que llega ahora es la respuesta, no un ticket.
+            closing = media_batch_closing_key(phone)
+            await redis.set(closing, "1", ex=CLOSING_TTL_SECONDS)
+            try:
+                await on_close(phone, batch)
+            finally:
+                await redis.delete(closing)
     except Exception:
         logger.exception("Vigilante de la tanda de comprobantes falló para %s", phone)
     finally:

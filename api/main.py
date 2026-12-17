@@ -90,11 +90,15 @@ async def lifespan(app: FastAPI):
         conversation_flow.on_media_batch_close,
         conversation_flow.session_in_progress,
     )
+    # Pistas de cliente sin tanda (orden M6): el proceso cayó antes de soltarlas.
+    released_hints = await conversation_flow.release_orphan_hints()
     logger.info(
-        "Watchers recuperados al iniciar: %s buffers, %s sesiones, %s tandas",
+        "Watchers recuperados al iniciar: %s buffers, %s sesiones, %s tandas; "
+        "%s pistas de cliente sin tanda devueltas al buffer",
         recovered_buffers,
         recovered_sessions,
         recovered_batches,
+        released_hints,
     )
 
     # Mensajes que se guardaron y no alcanzaron a procesarse porque el proceso

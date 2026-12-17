@@ -15,7 +15,7 @@ from models.schemas import (
     TicketCreationLog,
 )
 from services.buffer import message_buffer, session
-from services.buffer.keys import finish_lock_key
+from services.buffer.keys import finish_lock_key, media_batch_key
 from services.llm.base import LLMExtractor
 from services.media import batch as media_batch
 from services.media.receiver import ReceivedMedia
@@ -80,13 +80,43 @@ def _receipt_summary(extraction: dict | None) -> str:
     return " · ".join(parts)
 
 
-def received_text(items: list[dict]) -> str:
-    """Lo primero que se le contesta al trabajador por una tanda."""
+def _received_head(items: list[dict]) -> str:
     if len(items) == 1:
         summary = _receipt_summary(items[0].get("extraction"))
-        head = f"Recibí 1 comprobante: {summary}." if summary else "Recibí 1 comprobante."
-        return f"{head} ¿De qué cliente es? Escribe el nombre."
-    return f"Recibí {len(items)} comprobantes. ¿De qué cliente son? Escribe el nombre."
+        return f"Recibí 1 comprobante: {summary}." if summary else "Recibí 1 comprobante."
+    return f"Recibí {len(items)} comprobantes."
+
+
+def _is_or_are(items: list[dict]) -> str:
+    return "es" if len(items) == 1 else "son"
+
+
+def received_text(items: list[dict]) -> str:
+    """Lo primero que se le contesta al trabajador por una tanda."""
+    return f"{_received_head(items)} ¿De qué cliente {_is_or_are(items)}? Escribe el nombre."
+
+
+def received_list_text(items: list[dict]) -> str:
+    """Con pista de cliente que encontró algo (orden M6): va con la lista."""
+    return f"{_received_head(items)} ¿De cuál de estos clientes {_is_or_are(items)}?"
+
+
+# Lo que se repite de la pista en «No encontré…»: lo justo para reconocerla.
+HINT_ECHO_MAX = 60
+
+
+def hint_not_found_text(items: list[dict], hint: str) -> str:
+    """La pista escrita no encontró a nadie (orden M6): se dice, y se pregunta normal.
+    Así, si no era un nombre de cliente, el trabajador lo ve y lo vuelve a mandar."""
+    return (
+        f"{_received_head(items)} No encontré un cliente «{truncate(hint, HINT_ECHO_MAX)}». "
+        f"¿De qué cliente {_is_or_are(items)}? Escribe el nombre."
+    )
+
+
+# Cuántas búsquedas hace una pista como máximo: los textos (el más reciente
+# primero) y después los pies de foto.
+MAX_HINT_SEARCHES = 3
 
 PRIORITY_OPTIONS = [
     {"id": Priority.alta.value, "title": "Alta"},
@@ -218,13 +248,27 @@ class ConversationFlow:
 
     async def handle_incoming_message(self, phone: str, text: str, wamid: str | None = None) -> None:
         """Punto de entrada único para un mensaje de texto ya validado
-        contra la whitelist. Decide si es un mensaje nuevo a bufferizar o
-        la respuesta a la pregunta de cliente en curso."""
+        contra la whitelist. Decide si es la respuesta a la pregunta de cliente
+        en curso, la pista de cliente de una tanda abierta (orden M6) o un
+        mensaje nuevo a bufferizar."""
         state = await session.get_session(self._redis, phone)
         if state is not None and state.get("step") == STEP_AWAITING_CLIENT:
             await self._handle_client_reply(phone, text)
             return
+        # Solo sin otra conversación: con una en curso, el texto es de ella.
+        if (
+            state is None
+            and self._intakes is not None
+            and await media_batch.is_open(self._redis, phone)
+        ):
+            await media_batch.push_hint(
+                self._redis, phone, text, wamid, self._settings.media_batch_seconds
+            )
+            logger.info("Texto de %s guardado como pista de cliente de la tanda", phone)
+            return
+        await self._to_buffer(phone, text, wamid)
 
+    async def _to_buffer(self, phone: str, text: str, wamid: str | None) -> None:
         await message_buffer.push_message(
             self._redis, phone, text, self._settings.buffer_ttl_seconds, wamid=wamid
         )
@@ -567,6 +611,40 @@ class ConversationFlow:
 
     # -- Comprobantes (orden M3) -----------------------------------------------
 
+    async def media_arriving(self, phone: str) -> None:
+        """Llegó el mensaje de un archivo y todavía no se baja (orden M6): desde ya
+        la tanda cuenta como abierta, para que un texto rápido sea su pista y no
+        un ticket. Siempre va en pareja con `media_settled`."""
+        if self._intakes is not None:
+            await media_batch.mark_pending(self._redis, phone)
+
+    async def media_settled(self, phone: str) -> None:
+        """El archivo ya entró a la tanda, o no entró (rechazado, falló). Si con eso
+        no queda tanda, las pistas no eran de nadie: siguen su camino normal."""
+        if self._intakes is None:
+            return
+        await media_batch.unmark_pending(self._redis, phone)
+        try:
+            if await media_batch.is_open(self._redis, phone):
+                return
+            for hint in await media_batch.pop_hints(self._redis, phone):
+                await self._to_buffer(phone, hint["text"], hint.get("wamid"))
+        except Exception:
+            logger.exception("No se pudieron soltar las pistas de %s", phone)
+
+    async def release_orphan_hints(self) -> int:
+        """Al arrancar, después de recuperar las tandas: las pistas de un teléfono
+        sin tanda guardada vuelven al buffer. Un contador de pendientes que dejó el
+        proceso anterior no cuenta, por eso se mira la tanda y no `is_open`."""
+        released = 0
+        for phone in await media_batch.phones_with_hints(self._redis):
+            if await self._redis.exists(media_batch_key(phone)):
+                continue
+            for hint in await media_batch.pop_hints(self._redis, phone):
+                await self._to_buffer(phone, hint["text"], hint.get("wamid"))
+                released += 1
+        return released
+
     async def on_media_received(self, phone: str, received: ReceivedMedia) -> None:
         """Un comprobante ya bajado (M1): se sube y se lee en seguida (M2, M4) y
         entra a la tanda del trabajador. La pregunta se hace al cerrar la tanda."""
@@ -592,9 +670,13 @@ class ConversationFlow:
         preguntar: no se pierde nada y Finanzas los acomoda."""
         if self._intakes is None or not items:
             return
+        hints = await media_batch.pop_hints(self._redis, phone)
         if await self.session_in_progress(phone):
             logger.info("Tanda de %s sin preguntar: otra conversación sigue en curso", phone)
             await self._intakes.create_drafts(phone, items)
+            # Sin pregunta no hay a qué darle la pista: los textos siguen su camino.
+            for hint in hints:
+                await self._to_buffer(phone, hint["text"], hint.get("wamid"))
             return
         state: dict[str, Any] = {
             "kind": SESSION_INTAKE,
@@ -602,6 +684,11 @@ class ConversationFlow:
             "items": items,
             "attempt_id": str(uuid.uuid4()),
         }
+        typed = [hint["text"].strip() for hint in reversed(hints)]
+        options, searched = await self._search_hint(typed, items)
+        if options:
+            # Lo ofrecido queda en la sesión: es contra lo que se valida el toque.
+            state["client_options"] = sorted(option["id"] for option in options)
         await session.start_session(
             self._redis, phone, state, self._settings.client_response_timeout_seconds
         )
@@ -612,7 +699,41 @@ class ConversationFlow:
             STEP_AWAITING_CLIENT,
             self._on_client_timeout,
         )
-        await self._meta.send_text(phone, received_text(items))
+        if options:
+            # Nunca se escoge solo, ni con una coincidencia (decisión #5): se confirma.
+            options.append({"id": NO_CLIENT_OPTION_ID, "title": NO_CLIENT_OPTION_TITLE})
+            await self._meta.send_list(phone, received_list_text(items), options)
+        elif typed and searched:
+            await self._meta.send_text(phone, hint_not_found_text(items, typed[0]))
+        else:
+            await self._meta.send_text(phone, received_text(items))
+        # Lo que se escribió mientras salía la pregunta es la respuesta: la sesión
+        # ya espera cliente, así que entra como cualquier respuesta.
+        for hint in await media_batch.pop_hints(self._redis, phone):
+            await self.handle_incoming_message(phone, hint["text"], wamid=hint.get("wamid"))
+
+    async def _search_hint(
+        self, typed: list[str], items: list[dict]
+    ) -> tuple[list[dict] | None, bool]:
+        """Busca el cliente con la pista (orden M6): los textos, el más reciente
+        primero, y luego los pies de foto. La primera búsqueda con coincidencias
+        gana. Regresa también si se pudo buscar: una búsqueda que falla no detiene
+        la pregunta, pero tampoco se le dice al trabajador «No encontré»."""
+        candidates: list[str] = []
+        captions = [(item.get("caption") or "").strip() for item in items]
+        for text in [*typed, *captions]:
+            if text and text not in candidates:
+                candidates.append(text)
+        for text in candidates[:MAX_HINT_SEARCHES]:
+            try:
+                results = await self._ticket_system.search_clients(text)
+            except Exception:
+                logger.warning("La búsqueda de la pista de cliente falló; se pregunta normal")
+                return None, False
+            if results:
+                options = [_client_option(r.id, r.name) for r in results[:MAX_CLIENT_MATCHES]]
+                return options, True
+        return None, True
 
     async def _ask_kind(self, phone: str, state: dict[str, Any], client_id: str | None) -> None:
         state = {**state, "step": STEP_AWAITING_KIND, "client_id": client_id}

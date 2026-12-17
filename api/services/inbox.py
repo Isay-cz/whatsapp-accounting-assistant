@@ -70,8 +70,13 @@ async def _handle(
             await conversation_flow.handle_interactive_reply(phone, reply.id)
     elif msg_type in MEDIA_KINDS and media_receiver is not None:
         # Un comprobante (orden M1): se revisa y se baja en memoria. Subirlo y
-        # preguntar cliente y tipo son M2 y M3.
-        await media_receiver.handle(phone, message)
+        # preguntar cliente y tipo son M2 y M3. La tanda cuenta como abierta desde
+        # ahora, antes de bajarlo, para que un texto rápido sea su pista (M6).
+        await conversation_flow.media_arriving(phone)
+        try:
+            await media_receiver.handle(phone, message)
+        finally:
+            await conversation_flow.media_settled(phone)
     else:
         logger.info("Tipo de mensaje sin manejar: %s", msg_type)
 
