@@ -19,6 +19,10 @@ OnTimeout = Callable[[str, dict[str, Any]], Awaitable[None]]
 # expiración física de la llave.
 _STORAGE_SAFETY_MARGIN_SECONDS = 30
 
+# Holgura para decidir que una sesión se renovó: al despertar a tiempo, lo que
+# le queda es cero más o menos unos milisegundos.
+_RENEWED_THRESHOLD_SECONDS = 1
+
 
 async def start_session(redis: Redis, phone: str, state: dict[str, Any], ttl_seconds: int) -> None:
     await redis.set(
@@ -74,10 +78,24 @@ async def _watch(
     lock_key: str,
 ) -> None:
     try:
-        await asyncio.sleep(wait_seconds)
-        state = await get_session(redis, phone)
-        if state is not None and state.get("step") == expected_step:
-            await on_timeout(phone, state)
+        wait: float = wait_seconds
+        while True:
+            await asyncio.sleep(wait)
+            state = await get_session(redis, phone)
+            if state is None or state.get("step") != expected_step:
+                return
+            # Si la sesión se renovó en el mismo paso (un segundo fallo al
+            # crear el ticket abre otra ventana de reintento, orden B8), este
+            # vigilante sigue esperando lo que le queda en vez de disparar a
+            # destiempo; otro no se puede levantar mientras él tenga el
+            # candado. PTTL en ms, como el buffer: TTL redondea al segundo.
+            remaining_ms = await redis.pttl(session_key(phone))
+            remaining = (remaining_ms or 0) / 1000 - _STORAGE_SAFETY_MARGIN_SECONDS
+            if remaining <= _RENEWED_THRESHOLD_SECONDS:
+                break
+            await redis.expire(lock_key, int(remaining) + 5)
+            wait = remaining
+        await on_timeout(phone, state)
     except Exception:
         logger.exception("Watcher de timeout falló para %s (step=%s)", phone, expected_step)
     finally:

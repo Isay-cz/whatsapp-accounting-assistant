@@ -9,7 +9,7 @@ el estado. El detalle de cada orden (`B*`, `M*`) está en
 `docs/PLAN-AUDITORIA-2026-11.md`; lo del sistema de tickets, en el ROADMAP de
 cgho-ops.
 
-Última revisión: 2026-12-17 (B13 hecha; la prueba con el teléfono de M5 pasó).
+Última revisión: 2026-12-17 (B13 hecha y vista en el servidor; M5 y M6 probadas con el teléfono, la ventana de la tanda en 5 s y `bandeja` fusionada a `main`).
 
 - [Hecho](#hecho)
 - [Por cerrar](#por-cerrar)
@@ -60,7 +60,15 @@ PDF, XML de CFDI, foto de ticket, captura de transferencia, sticker (contesta qu
 se acepta), archivo de más de 10 MB (rechazado), tres fotos seguidas (una tanda),
 duplicados detectados y un cliente de nombre largo. El host de descarga de Meta
 es `lookaside.fbsbx.com` (el default) y su SHA-256 llega en base64; los dos se
-confirmaron el 2026-12-10.
+confirmaron el 2026-12-10. La prueba de humo pasó completa en la VM (65/65).
+
+De esa prueba, el 2026-12-17: la ventana de la tanda bajó de 15 a 5 s
+(`MEDIA_BATCH_SECONDS`), y **M6, la pista de cliente**: lo que el trabajador
+escribe con la tanda abierta ya no se vuelve un ticket, es el texto con el que se
+busca el cliente, y la pregunta sale directo con la lista (decisión #24).
+Probada con el teléfono en la VM con `v0.1.0-rc2` el mismo día (el nombre
+escrito enseguida, en el pie, con error de dedo y una foto sola), con la prueba
+de humo otra vez en 65/65. `bandeja` se fusionó a `main` después.
 
 ## Por cerrar
 
@@ -81,12 +89,13 @@ Lo hace una persona, con el servidor o con el teléfono; no el código.
   - dos toques rápidos a la misma prioridad dan un ticket y una confirmación
     (B5).
 
-  El nombre largo de B2 y la parte 3 de M5 ya pasaron (2026-12-17, ver Hecho).
+  El nombre largo de B2, la parte 3 de M5 y M6 ya pasaron (2026-12-17, ver Hecho).
 - **Con el servidor:** `tickets.source_ref` lleno en lo que crea el bot, ya con
   la 0026 de cgho-ops (B5); `docker compose ps` enseña el contenedor `healthy` y
   el latido de cgho-ops manda `/fail` si se detiene Redis (B9).
-  Con el siguiente tag, la imagen sin root (B13) arranca, migra y da `/health`
-  en verde, y un comprobante con el teléfono pasa igual que con `rc1`.
+  La imagen sin root (B13) ya se vio en el servidor de pruebas con `rc2`
+  (2026-12-17): arranca como uid 10001, migra, da `/health` en verde y los
+  comprobantes con el teléfono pasan igual que con `rc1`.
 
 ## Siguiente
 
@@ -109,6 +118,12 @@ arreglo si ya está claro.
   antes de cada `/fail`, sin que `notify` deje de ser «nunca lanza, en segundo
   plano»; con su prueba. Cambia la decisión #22 de `CLAUDE.md` (su «Consecuencia
   operativa»), que se actualiza en el mismo commit, igual que el plan.
+
+- **Prueba intermitente:** `test_una_foto_que_tarda_en_leerse_entra_a_la_misma_tanda`
+  (`tests/test_intake_conversation.py`) falla más o menos una de cada tres o
+  cuatro corridas, también antes de M6 (visto el 2026-12-17): de vez en cuando la
+  tanda pregunta sin esperar a la foto lenta. Hay que ver si es la prueba
+  (tiempos apretados) o una carrera real en `services/media/batch.py`.
 
 ## Ideas anotadas (no aprobadas)
 

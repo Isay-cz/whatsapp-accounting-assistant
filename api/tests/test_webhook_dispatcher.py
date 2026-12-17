@@ -203,3 +203,28 @@ async def test_interactive_button_reply_dispatches_to_conversation_flow(
     response = await _post(client, _load("interactive_button_reply.json"))
     assert response.status_code == 200
     conversation_flow.handle_interactive_reply.assert_awaited_once_with("16315551181", "alta")
+
+
+async def test_image_message_dispatches_to_media_receiver(
+    client, mocked_app_state, worker, db_session
+):
+    """Orden M1: una foto va al receptor de medios, no al flujo de tickets, y su pie
+    de foto queda como cuerpo de la fila."""
+    from unittest.mock import AsyncMock
+
+    from main import app
+
+    conversation_flow, _ = mocked_app_state
+    app.state.media_receiver = AsyncMock()
+    try:
+        res = await _post(client, _load("messages_image.json"))
+        assert res.status_code == 200
+        app.state.media_receiver.handle.assert_awaited_once()
+        phone, message = app.state.media_receiver.handle.await_args.args
+        assert message["type"] == "image"
+        conversation_flow.handle_incoming_message.assert_not_awaited()
+    finally:
+        del app.state.media_receiver
+
+    result = await db_session.execute(select(RawMessage).where(RawMessage.wamid == "wamid.IMAGE.1"))
+    assert result.scalar_one().body == "Ya pagó, mando la transferencia"

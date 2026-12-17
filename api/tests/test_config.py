@@ -59,3 +59,31 @@ def test_sin_llave_de_deepseek_arranca_con_aviso(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING, logger="config"):
         Settings()
     assert "DEEPSEEK_API_KEY" in caplog.text
+
+
+# -- La lectura de comprobantes (orden M4) -------------------------------------------
+
+
+def test_la_lectura_viene_apagada():
+    assert Settings().vision_provider == "none"
+
+
+def test_con_anthropic_y_sin_llave_no_arranca(monkeypatch):
+    monkeypatch.setenv("VISION_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    with pytest.raises(ValidationError) as excinfo:
+        Settings()
+    assert "ANTHROPIC_API_KEY" in str(excinfo.value)
+
+
+def test_con_anthropic_y_llave_arranca(monkeypatch):
+    monkeypatch.setenv("VISION_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-de-prueba")
+    assert Settings().vision_provider == "anthropic"
+
+
+def test_un_proveedor_de_vision_desconocido_no_arranca(monkeypatch):
+    monkeypatch.setenv("VISION_PROVIDER", "openai")
+    with pytest.raises(ValidationError) as excinfo:
+        Settings()
+    assert "VISION_PROVIDER" in str(excinfo.value)

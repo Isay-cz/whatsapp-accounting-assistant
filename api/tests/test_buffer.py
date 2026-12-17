@@ -91,3 +91,51 @@ async def test_entradas_en_formato_viejo_no_se_pierden(redis_client):
     assert len(closed) == 1
     assert bodies(closed[0]) == ["mensaje del formato viejo"]
     assert closed[0][0].wamid is None
+
+
+async def test_con_una_sesion_en_curso_el_bloque_espera(redis_client, monkeypatch):
+    """Orden B8: cerrar el bloque con una sesión en curso la pisaría. El
+    cierre se pospone mientras `hold` diga que sí."""
+    monkeypatch.setattr(message_buffer, "HOLD_SECONDS", 0.3)
+    closed = []
+    busy = [True, True]
+
+    async def on_close(phone, messages):
+        closed.append(bodies(messages))
+
+    async def hold(phone):
+        return busy.pop(0) if busy else False
+
+    phone = "16315551188"
+    await message_buffer.push_message(redis_client, phone, "nuevo", ttl_seconds=1, wamid="w.1")
+    await message_buffer.spawn_watcher_if_needed(redis_client, phone, 1, on_close, hold)
+
+    await asyncio.sleep(1.4)  # cerró la ventana, pero la sesión seguía
+    assert closed == []
+
+    await asyncio.sleep(0.6)  # dos esperas de 0.3 s y se liberó
+    assert closed == [["nuevo"]]
+
+
+async def test_la_espera_del_bloque_tiene_tope(redis_client, monkeypatch):
+    """Una sesión que no termina no detiene el bloque para siempre: después
+    de MAX_HOLDS esperas cierra igual (y el orquestador la reemplaza)."""
+    monkeypatch.setattr(message_buffer, "HOLD_SECONDS", 0.1)
+    monkeypatch.setattr(message_buffer, "MAX_HOLDS", 3)
+    closed = []
+    asked = []
+
+    async def on_close(phone, messages):
+        closed.append(bodies(messages))
+
+    async def hold(phone):
+        asked.append(phone)
+        return True
+
+    phone = "16315551189"
+    await message_buffer.push_message(redis_client, phone, "nuevo", ttl_seconds=1)
+    await message_buffer.spawn_watcher_if_needed(redis_client, phone, 1, on_close, hold)
+
+    await asyncio.sleep(1.8)
+    assert closed == [["nuevo"]]
+    assert len(asked) == 3

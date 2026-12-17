@@ -2,7 +2,33 @@ import httpx
 
 from config import Settings
 from core.security import internal_auth_header
-from models.schemas import ClientSearchResult, CreatedTicket, WorkerSync
+from models.schemas import (
+    ClientSearchResult,
+    CreatedIntake,
+    CreatedTicket,
+    StoredIntakeFile,
+    WorkerSync,
+)
+
+
+class IntakeError(Exception):
+    """El sistema de tickets no aceptó el comprobante. `detail` es su texto en español
+    (un 413 o un 422), o la falla de red; va tal cual a la bitácora."""
+
+    def __init__(self, detail: str, status_code: int | None = None):
+        super().__init__(detail)
+        self.detail = detail
+        self.status_code = status_code
+
+
+def _error_detail(response: httpx.Response) -> str:
+    try:
+        detail = response.json().get("detail")
+    except Exception:
+        detail = None
+    if isinstance(detail, str):
+        return f"{response.status_code}: {detail}"
+    return f"{response.status_code}: {response.text[:300]}"
 
 
 class TicketSystemClient:
@@ -71,6 +97,62 @@ class TicketSystemClient:
                     response=response,
                 )
             return CreatedTicket(**response.json())
+
+    # -- Bandeja de comprobantes (orden M2; su pareja es la F1 de cgho-ops) --------
+
+    async def upload_intake_file(self, content: bytes) -> StoredIntakeFile:
+        """`PUT /internal/finance/intake-files` con el archivo como cuerpo crudo (sin
+        multipart). El otro lado detecta el tipo por el contenido y corta en su tope."""
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                response = await client.put(
+                    f"{self._base_url}/internal/finance/intake-files",
+                    content=content,
+                    headers={**self._headers, "Content-Type": "application/octet-stream"},
+                )
+        except httpx.HTTPError as exc:
+            raise IntakeError(f"subir el archivo: {exc}") from exc
+        if response.status_code != 200:
+            raise IntakeError(_error_detail(response), response.status_code)
+        return StoredIntakeFile(**response.json())
+
+    async def create_intake(
+        self,
+        *,
+        external_ref: str,
+        submitted_by: str,
+        sha256: str,
+        filename: str,
+        kind_hint: str = "desconocido",
+        client_id: str | None = None,
+        caption: str | None = None,
+        extraction: dict | None = None,
+    ) -> CreatedIntake:
+        """`POST /internal/finance/intakes`. `201` = se creó; `200` = ya existía un
+        borrador de ese mensaje (`external_ref`, el `wamid`): los dos son éxito, así
+        que reintentar es seguro."""
+        body = {
+            "source": "whatsapp",
+            "external_ref": external_ref,
+            "submitted_by": submitted_by,
+            "client_id": client_id,
+            "kind_hint": kind_hint,
+            "file": {"sha256": sha256, "filename": filename},
+            "caption": caption,
+            "extraction": extraction,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.post(
+                    f"{self._base_url}/internal/finance/intakes",
+                    json=body,
+                    headers=self._headers,
+                )
+        except httpx.HTTPError as exc:
+            raise IntakeError(f"crear el borrador: {exc}") from exc
+        if response.status_code not in (200, 201):
+            raise IntakeError(_error_detail(response), response.status_code)
+        return CreatedIntake(**response.json())
 
     async def list_workers(self) -> list[WorkerSync]:
         """Roster completo de trabajadores con teléfono, para el poll de la

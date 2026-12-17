@@ -13,6 +13,15 @@ from .keys import buffer_key, buffer_lock_key, buffer_marker_key, phone_from_buf
 logger = logging.getLogger(__name__)
 
 OnBufferClose = Callable[[str, list[BufferedMessage]], Awaitable[None]]
+# Dice si el bloque debe esperar antes de cerrarse: hoy, si el trabajador
+# todavía tiene una sesión en curso (orden B8). Sin ella, cierra siempre.
+HoldClose = Callable[[str], Awaitable[bool]]
+
+# Cuánto se pospone el cierre cada vez y cuántas veces, como mucho (2 min):
+# cubre de sobra las esperas de cliente y prioridad (60 s cada una). Después
+# de eso el bloque cierra igual y la sesión vieja se reemplaza.
+HOLD_SECONDS = 15
+MAX_HOLDS = 8
 
 # Margen de seguridad sobre el TTL real de los datos: la señal de "cerró el
 # debounce" la da el marcador (`buffer_marker_key`), nunca la expiración
@@ -49,7 +58,11 @@ def _parse_entry(raw: str) -> BufferedMessage:
 
 
 async def spawn_watcher_if_needed(
-    redis: Redis, phone: str, ttl_seconds: int, on_close: OnBufferClose
+    redis: Redis,
+    phone: str,
+    ttl_seconds: int,
+    on_close: OnBufferClose,
+    hold: HoldClose | None = None,
 ) -> None:
     """Asegura que exactamente un watcher esté corriendo para este teléfono.
     El lock es a nivel Redis (SET NX EX), no un dict en proceso — sigue
@@ -57,24 +70,44 @@ async def spawn_watcher_if_needed(
     acquired = await redis.set(buffer_lock_key(phone), "1", nx=True, ex=ttl_seconds + 5)
     if not acquired:
         return
-    task = asyncio.create_task(_watch(redis, phone, ttl_seconds, on_close))
+    task = asyncio.create_task(_watch(redis, phone, ttl_seconds, on_close, hold))
     track(task)
 
 
-async def _watch(redis: Redis, phone: str, ttl_seconds: int, on_close: OnBufferClose) -> None:
+async def _watch(
+    redis: Redis,
+    phone: str,
+    ttl_seconds: int,
+    on_close: OnBufferClose,
+    hold: HoldClose | None = None,
+) -> None:
     key = buffer_key(phone)
     marker = buffer_marker_key(phone)
     try:
         wait_seconds: float = ttl_seconds
+        holds = 0
         while True:
             await asyncio.sleep(wait_seconds)
             # PTTL (ms) en vez de TTL (s, redondeado al segundo más cercano)
             # — con TTL, el redondeo puede hacer que el watcher despierte
             # hasta un segundo tarde respecto al cierre real del debounce.
             remaining_ms = await redis.pttl(marker)
-            if remaining_ms is None or remaining_ms <= 0:
-                break
-            wait_seconds = remaining_ms / 1000
+            if remaining_ms is not None and remaining_ms > 0:
+                wait_seconds = remaining_ms / 1000
+                continue
+            # Con una sesión en curso, cerrar el bloque la pisaría: se
+            # pospone volviendo a poner el marcador (y alargando los datos y
+            # el candado), así que un mensaje nuevo sigue reiniciando la
+            # ventana como siempre.
+            if hold is not None and holds < MAX_HOLDS and await hold(phone):
+                holds += 1
+                hold_ms = int(HOLD_SECONDS * 1000)
+                await redis.set(marker, "1", px=hold_ms)
+                await redis.pexpire(key, hold_ms + _STORAGE_SAFETY_MARGIN_SECONDS * 1000)
+                await redis.pexpire(buffer_lock_key(phone), hold_ms + 5000)
+                wait_seconds = HOLD_SECONDS
+                continue
+            break
 
         entries = await redis.lrange(key, 0, -1)
         await redis.delete(key, marker)
@@ -86,13 +119,15 @@ async def _watch(redis: Redis, phone: str, ttl_seconds: int, on_close: OnBufferC
         await redis.delete(buffer_lock_key(phone))
 
 
-async def recover_watchers(redis: Redis, ttl_seconds: int, on_close: OnBufferClose) -> int:
+async def recover_watchers(
+    redis: Redis, ttl_seconds: int, on_close: OnBufferClose, hold: HoldClose | None = None
+) -> int:
     """Al arrancar, re-levanta watchers para buffers que quedaron abiertos
     por un restart a medio conteo — si no, esos bloques nunca se cierran y
     el flujo se pierde en silencio."""
     recovered = 0
     async for key in redis.scan_iter(match=f"{KEY_PREFIX}buffer:*"):
         phone = phone_from_buffer_key(key)
-        await spawn_watcher_if_needed(redis, phone, ttl_seconds, on_close)
+        await spawn_watcher_if_needed(redis, phone, ttl_seconds, on_close, hold)
         recovered += 1
     return recovered

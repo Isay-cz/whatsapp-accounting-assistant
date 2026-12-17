@@ -1,0 +1,44 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "waba_id_1",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "16505551111",
+              "phone_number_id": "123456123"
+            },
+            "contacts": [
+              {
+                "profile": {
+                  "name": "test user name"
+                },
+                "wa_id": "16315551181",
+                "user_id": "US.13491208655302741918"
+              }
+            ],
+            "messages": [
+              {
+                "id": "wamid.STICKER.1",
+                "from": "16315551181",
+                "from_user_id": "US.13491208655302741918",
+                "timestamp": "1504902988",
+                "type": "sticker",
+                "sticker": {
+                  "mime_type": "image/webp",
+                  "sha256": "STICKER_HASH",
+                  "id": "MEDIA_STICKER_1",
+                  "animated": false
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
