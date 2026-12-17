@@ -1,10 +1,5 @@
 # Estado y roadmap
 
-> **Propuesta (2026-12-15).** Primera versión, armada solo con lo que ya dicen
-> `CLAUDE.md` y `docs/PLAN-AUDITORIA-2026-11.md` (el de `main` y el de la rama
-> `bandeja`), con la forma del `docs/ROADMAP.md` de cgho-ops. No agrega
-> decisiones ni pendientes nuevos. Si se queda, se quita este aviso.
-
 Qué está hecho, qué sigue y qué espera. **Leerlo antes de planear cualquier
 cosa nueva**, y **actualizarlo en el mismo commit** que termina una orden o que
 cambia el plan.
@@ -14,7 +9,7 @@ el estado. El detalle de cada orden (`B*`, `M*`) está en
 `docs/PLAN-AUDITORIA-2026-11.md`; lo del sistema de tickets, en el ROADMAP de
 cgho-ops.
 
-Última revisión: 2026-12-15.
+Última revisión: 2026-12-17 (B13 hecha; la prueba con el teléfono de M5 pasó).
 
 - [Hecho](#hecho)
 - [Por cerrar](#por-cerrar)
@@ -50,6 +45,7 @@ cgho-ops.
 | B9 | `/health` que revisa Postgres y Redis; healthcheck en el compose | 2026-11-16 |
 | B10 | Canal de alertas de Meta (healthchecks.io) | 2026-11-16 |
 | B11 | Documentación al día | 2026-11-12 |
+| B13 | Imagen sin root: el proceso corre como `app` (uid 10001) y `api/tests/` no viaja en la imagen | 2026-12-16 |
 
 ### Hecho en la rama `bandeja`, sin unir a `main`
 
@@ -58,7 +54,13 @@ no se pierden en un reinicio), **B8** (ventana de reintento; una sesión no pisa
 a otra), **M1–M3** (recibir comprobantes, subirlos como borrador a la bandeja de
 Finanzas y preguntar cliente y tipo), **M4** (lectura con Claude Haiku,
 **apagada**) y las partes 1 y 2 de **M5** (prueba de humo con el sink de Meta).
-Todas el 2026-12-08.
+Todas el 2026-12-08. La parte 3 de M5, la prueba con el teléfono real, pasó el
+2026-12-17 en la VM de prueba (con la lectura de Haiku prendida ahí a propósito):
+PDF, XML de CFDI, foto de ticket, captura de transferencia, sticker (contesta qué
+se acepta), archivo de más de 10 MB (rechazado), tres fotos seguidas (una tanda),
+duplicados detectados y un cliente de nombre largo. El host de descarga de Meta
+es `lookaside.fbsbx.com` (el default) y su SHA-256 llega en base64; los dos se
+confirmaron el 2026-12-10.
 
 ## Por cerrar
 
@@ -76,24 +78,21 @@ Lo hace una persona, con el servidor o con el teléfono; no el código.
   4. Dar de alta el check de alertas en healthchecks.io y poner su URL en
      `ALERTS_HEALTHCHECK_URL` (B10).
 - **Con el teléfono real** (disponible desde el 2026-11-12):
-  - un cliente de nombre largo en la lista (B2);
   - dos toques rápidos a la misma prioridad dan un ticket y una confirmación
-    (B5);
-  - el host de descarga de medios y la forma del SHA (M1, en `bandeja`);
-  - la parte 3 de M5: una foto de ticket, una captura de transferencia y un PDF
-    de comprobante (en `bandeja`).
+    (B5).
+
+  El nombre largo de B2 y la parte 3 de M5 ya pasaron (2026-12-17, ver Hecho).
 - **Con el servidor:** `tickets.source_ref` lleno en lo que crea el bot, ya con
   la 0026 de cgho-ops (B5); `docker compose ps` enseña el contenedor `healthy` y
   el latido de cgho-ops manda `/fail` si se detiene Redis (B9).
+  Con el siguiente tag, la imagen sin root (B13) arranca, migra y da `/health`
+  en verde, y un comprobante con el teléfono pasa igual que con `rc1`.
 
 ## Siguiente
 
 En el orden sugerido del plan:
 
-1. **B13 — Imagen sin root.** Usuario sin privilegios y `USER` en
-   `api/Dockerfile`, comprobar que `entrypoint.sh` no escribe en disco y
-   `api/tests/` en el `.dockerignore`.
-2. **B12 — Dependabot y foto del contrato.** Espera la O8 de cgho-ops (la foto
+1. **B12 — Dependabot y foto del contrato.** Espera la O8 de cgho-ops (la foto
    de `/internal` en su CI), que a su vez espera a que su `bandeja` se una a
    `main`.
 
