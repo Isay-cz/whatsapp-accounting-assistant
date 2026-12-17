@@ -832,7 +832,7 @@ extracción en bucle: un intento.
   extractor falso del plan: así se prueba la forma exacta de la petición
   (imagen o documento antes del texto, salida estructurada, esfuerzo `low`).
 - **Comprobante de ejemplo** sin datos reales:
-  `api/tests/fixtures/sample_receipt.py` escribe un PDF; lo usa la prueba `live`
+  `scripts/sample_receipt.py` (antes en `api/tests/fixtures/`) escribe un PDF; lo usa la prueba `live`
   y sirve para probar con el teléfono (README, «Probar la lectura de
   comprobantes con el teléfono»).
 
@@ -872,8 +872,11 @@ prueba en `test_meta_media.py`). Lo que se decidió al hacerlas:
   cliente acepta además una URL **del mismo origen que `META_GRAPH_BASE_URL`**
   (esquema, host y puerto): ahí el token ya viaja en cada llamada, así que no se
   le da a nadie nuevo, y en producción ese origen es `https://graph.facebook.com`.
-- **El PDF sale de la imagen desplegada** (`tests/fixtures/sample_receipt.py`)
-  y no de una copia en `scripts/`: una sola fuente, sin datos reales.
+- **El PDF sale de `scripts/sample_receipt.py`**, junto al guion: una sola
+  fuente, sin datos reales. Al principio salía de la imagen desplegada
+  (`tests/fixtures/`), pero desde B13 la imagen ya no trae `tests/` (la prueba
+  de humo de `rc2` lo encontró el 2026-12-17); la fixture de las pruebas ahora
+  lo carga de `scripts/`.
 - **Cliente «Sin cliente» y tipo «No sé»**, como el ticket de prueba: el
   borrador no se cuelga de un cliente real. Deja un borrador en la bandeja, con
   el marcador en el pie de foto, que Finanzas descarta.

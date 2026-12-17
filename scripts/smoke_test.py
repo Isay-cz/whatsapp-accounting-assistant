@@ -41,7 +41,6 @@ al bot mientras corre (limpia las llaves de Redis del teléfono que usa).
 """
 
 import argparse
-import base64
 import hashlib
 import hmac
 import json
@@ -412,14 +411,17 @@ class Deployment:
         return http("GET", f"{self.sink_url}/_downloads").json()["downloads"]
 
     def sample_receipt(self) -> bytes:
-        """El PDF de ejemplo **de la imagen desplegada** (`tests/fixtures/`): una
-        sola fuente, sin datos reales. Viaja en base64 porque `sh` es de texto."""
-        out = sh(
-            "docker", "exec", self.bot, "python", "-c",
-            "import base64; from tests.fixtures.sample_receipt import sample_receipt_pdf; "
-            "print(base64.b64encode(sample_receipt_pdf()).decode())",
-        )
-        return base64.b64decode(out)
+        """El PDF de ejemplo de `sample_receipt.py`, junto a este guion: una sola
+        fuente, sin datos reales. Ya no sale de la imagen, que desde B13 no trae
+        `tests/`; por eso se copia `scripts/*.py` completo al servidor."""
+        try:
+            from sample_receipt import sample_receipt_pdf
+        except ImportError as exc:
+            raise SmokeError(
+                f"Falta sample_receipt.py junto a smoke_test.py ({exc}); "
+                "copiar scripts/*.py al servidor"
+            ) from exc
+        return sample_receipt_pdf()
 
     def sink_running(self) -> bool:
         names = sh("docker", "ps", "--format", "{{.Names}}").splitlines()
@@ -1094,7 +1096,7 @@ def phase_media(dep: Deployment, rep: Report, worker: dict, args) -> None:
     try:
         pdf = dep.sample_receipt()
     except SmokeError as exc:
-        rep.check("La imagen trae el comprobante de ejemplo", False, str(exc).splitlines()[0])
+        rep.check("Está el comprobante de ejemplo junto al guion", False, str(exc).splitlines()[0])
         return
     stored = dep.sink_put_media(media_id, pdf, "application/pdf")
     response = dep.post_webhook(document_payload(

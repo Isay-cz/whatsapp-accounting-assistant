@@ -66,9 +66,9 @@ verifica las dos bases: `ticket_creations` con los tres mensajes vinculados
 correcto, la descripción con el texto crudo y el departamento derivado
 server-side (decisión #8).
 
-**3 · Comprobante** (orden M5) — `smoke_test.py` saca de la imagen desplegada
-el PDF de ejemplo (`tests/fixtures/sample_receipt.py`, sin datos reales), se lo
-deja al sink y manda un mensaje `document` firmado con su `id`. El bot pide los
+**3 · Comprobante** (orden M5) — `smoke_test.py` arma el PDF de ejemplo con
+`sample_receipt.py`, que va junto a él (sin datos reales; la imagen ya no trae
+`tests/` desde B13, por eso se copia `scripts/*.py` completo), se lo deja al sink y manda un mensaje `document` firmado con su `id`. El bot pide los
 datos del archivo al sink como se los pediría a Meta, lo baja (el sink registra
 que llegó con el token), lo sube al sistema de tickets y pregunta cliente
 («Sin cliente») y tipo («No sé»). Verifica `media_intakes` y el borrador en
