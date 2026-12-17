@@ -73,7 +73,7 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | B10 | Canal de alertas de Meta (healthchecks.io, aprobado el 2026-11-12) | 🟢 | — | **Hecha (2026-11-16)**; falta dar de alta el check |
 | B11 | Documentación al día | 🟢 | — | **Hecha (2026-11-12)** |
 | B12 | Dependencias: Dependabot y foto del contrato | 🟡 | O8 de cgho-ops | Pendiente |
-| B13 | Imagen sin root | 🟡 | B3 | Pendiente |
+| B13 | Imagen sin root | 🟡 | B3 | Hecha (2026-12-16); falta verla arrancar en el servidor |
 | M1 | Recibir medios: webhook, descarga de Meta y bitácora | 🟡 | B1, B7 | Hecha (2026-12-08); host y forma del SHA confirmados con el teléfono (2026-12-10) |
 | M2 | Subir el archivo y crear el borrador en el sistema de tickets | 🟡 | M1, F1 de cgho-ops | Hecha (2026-12-08) |
 | M3 | Conversación: cliente y tipo | 🟡 | M2 | Hecha (2026-12-08) |
@@ -513,6 +513,18 @@ Quedaba para sus órdenes, porque no era solo texto: el comentario de
 Comprobar que `entrypoint.sh` (que corre `alembic upgrade head`) no necesita
 escribir en disco. Agregar `api/tests/` al `.dockerignore`: en desarrollo llegan
 por el bind mount.
+
+**Hecha el 2026-12-16.** La imagen corre como `app` (uid 10001, sin shell ni
+home); el código sigue siendo de root, así que el proceso no puede reescribirlo.
+`PYTHONDONTWRITEBYTECODE=1` evita que Python intente escribir `.pyc` junto al
+código. Comprobado con la imagen construida: `entrypoint.sh` migra una base
+vacía, `/health` responde, el healthcheck del compose pasa, `/app/tests` no
+existe y escribir en `/app` falla con «Permission denied». También arranca con
+el bind mount y `--reload` de `docker-compose.yml`. Nada del bot escribe en
+disco hoy, tampoco lo de `bandeja` (M1 descarga los medios a memoria).
+
+**Verificación humana pendiente.** Ver arrancar la imagen en el servidor con el
+siguiente tag (migración y `/health` en verde).
 
 ---
 
