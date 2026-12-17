@@ -27,6 +27,9 @@ Thumbs.db
 
 # Alembic
 db/migrations/versions/*.pyc
+# Punto de montaje vacío (de root) que Docker crea en ./api al montar
+# ./alembic.ini en /app/alembic.ini (docker-compose.yml). El real vive en la raíz.
+/api/alembic.ini
 
 # Jupyter
 notebooks/.ipynb_checkpoints/
