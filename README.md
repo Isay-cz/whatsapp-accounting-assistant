@@ -154,6 +154,8 @@ cd api && pytest
 
 En la corrida normal, los clientes de `services/meta`, `services/ticket_system` y `services/llm` se prueban con mocks — nunca contra Graph API, el sistema de tickets real o DeepSeek; salir de verdad es exclusivo de las pruebas `live` de abajo. `services/buffer` se prueba contra Redis real (necesita TTL real, no tiene sentido simularlo).
 
+`tests/test_internal_contract.py` compara lo que el bot manda y lee con `tests/contract/internal-openapi.json`, una copia idéntica de la foto del contrato `/internal` que vive en cgho-ops (`backend/tests/contract/`). No se edita aquí: cuando el contrato cambia allá, se copia otra vez **a mano** y se corre esta suite. Con la copia vieja, las pruebas siguen en verde.
+
 ### Pruebas en vivo (servicios reales)
 
 `tests/test_ticket_lifecycle.py` no sale a la red: todas las respuestas están simuladas, así que no detecta si DeepSeek cambió de formato o si el sistema de tickets cambió su contrato. Para eso está `tests/test_live_integration.py`, marcado `live` y **excluido de la corrida normal** (`addopts = -m "not live"` en `pytest.ini`). Se pide a propósito, desde un contenedor efímero del stack normal — así resuelve `postgres`, `redis` y `tickets-api` en `cgho_net`, toma el `.env` actual y **no reinicia el bot que ya está corriendo**:

@@ -72,7 +72,7 @@ esquema o varios archivos · 🔴 requiere sesión supervisada.
 | B9 | `/health` que revisa Postgres y Redis; healthcheck en el compose | 🟢 | — | **Hecha (2026-11-16)** |
 | B10 | Canal de alertas de Meta (healthchecks.io, aprobado el 2026-11-12) | 🟢 | — | **Hecha (2026-11-16)**; falta dar de alta el check |
 | B11 | Documentación al día | 🟢 | — | **Hecha (2026-11-12)** |
-| B12 | Dependencias: Dependabot y foto del contrato | 🟡 | O8 de cgho-ops | Pendiente |
+| B12 | Dependencias: Dependabot y foto del contrato | 🟡 | O8 de cgho-ops | **Hecha (2026-12-29)** |
 | B13 | Imagen sin root | 🟡 | B3 | **Hecha (2026-12-16)**; vista en el servidor de pruebas con `rc2` (2026-12-17) |
 | M1 | Recibir medios: webhook, descarga de Meta y bitácora | 🟡 | B1, B7 | Hecha (2026-12-08); host y forma del SHA confirmados con el teléfono (2026-12-10) |
 | M2 | Subir el archivo y crear el borrador en el sistema de tickets | 🟡 | M1, F1 de cgho-ops | Hecha (2026-12-08) |
@@ -508,6 +508,22 @@ Quedaba para sus órdenes, porque no era solo texto: el comentario de
    usan `ClientSearchResult`, `CreatedTicket` y `WorkerSync` existe en ese
    esquema, y que lo que manda `create_ticket` coincide con lo que el esquema
    acepta.
+
+**Hecha el 2026-12-29.** Distinto de lo escrito:
+
+- La foto está en `cgho-ops/backend/tests/contract/internal-openapi.json`, no en
+  `docs/contracts/`. La copia de aquí es idéntica y no se edita.
+- La orden es anterior a la bandeja: `tests/test_internal_contract.py` cubre
+  también la subida del archivo y el borrador, con y sin lectura del comprobante.
+  Los cuerpos se capturan del cliente de verdad, no se escriben a mano.
+- Dependabot agrupa por familias y no «las menores»: casi todo sube de golpe y
+  así se revisa una familia a la vez. `httpx` va con las pruebas porque
+  `pytest-httpx` fija su versión. Python se sube a mano, con el del CI.
+
+**Límite:** la copia se trae a mano. Si cgho-ops cambia el contrato y nadie la
+copia, aquí todo sigue en verde; el aviso sale en el CI de allá. Tampoco ve el
+comportamiento (códigos de error, topes, idempotencia): eso sigue en la prueba de
+humo y en las `live`.
 
 ### B13 — Imagen sin root 🟡
 

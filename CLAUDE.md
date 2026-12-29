@@ -39,6 +39,8 @@ El estado de todo (hecho, por cerrar, siguiente, pendientes que bloquean) está 
 - **Plan antes de código** en toda feature no trivial.
 - **Parsing siempre defensivo** en el webhook (`.get()`, nunca acceso directo por llave/índice) — hay campos de payloads reales de Meta que no están en la documentación oficial.
 
+- **Contrato con el sistema de tickets:** `api/tests/contract/internal-openapi.json` es una copia de la foto que vive en cgho-ops (su decisión #75); no se edita aquí, se copia a mano cuando cambia allá. Un campo nuevo que el bot mande o lea tiene que estar en ella: `tests/test_internal_contract.py` lo comprueba.
+
 ## Decisiones de arquitectura ya tomadas (no reabrir sin discusión explícita)
 
 1. **Nunca acceso directo a las tablas del sistema de tickets, ni viceversa.** Toda comunicación es vía API HTTP interna, autenticada con un token compartido (`INTERNAL_API_TOKEN`, variable de entorno en ambos stacks, nunca en código ni en docs). Aunque Postgres corre en el mismo proceso físico, cada sistema tiene su propio rol de base de datos sin permisos sobre las tablas del otro. El uso de `INTERNAL_API_TOKEN` es **solo saliente**: este bot lo manda como `Authorization: Bearer` al llamar a la API del sistema de tickets; no expone ningún endpoint que el sistema de tickets necesite invocar de vuelta (ver decisión #15 — es la razón por la que la sync de whitelist es *pull*, no *push*).
