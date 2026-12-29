@@ -102,13 +102,9 @@ Lo hace una persona, con el servidor o con el teléfono; no el código.
 
 Las órdenes del plan están hechas. Lo que queda:
 
-1. **Subir las dependencias, una familia por sesión.** Casi todo
-   `api/requirements*.txt` es de 2024 y Dependabot abre un PR por familia: web
-   (FastAPI, uvicorn, pydantic-settings), base de datos (SQLAlchemy, asyncpg,
-   psycopg2, Alembic), pruebas con `httpx`, `redis` y `anthropic`. Leer los
-   cambios de cada una antes de fusionar; el CI no sale a la red, así que después
-   de `httpx`, `redis` o `anthropic` conviene la prueba de humo.
-2. **El texto que llega mientras se arma el título** de «Hallazgos abiertos».
+1. **Un `rc3` en la VM con la prueba de humo.** Las dependencias quedaron al día
+   el 2026-12-29 (FastAPI, SQLAlchemy 2.1, `httpx`, Redis 8 y Anthropic). El CI no
+   sale a la red: WhatsApp, DeepSeek y Anthropic solo se ven ahí.
 
 ## Hallazgos abiertos
 
@@ -126,14 +122,12 @@ arreglo si ya está claro.
   entrara en medio perdía su marca y la tanda cerraba sin esperarla. Ahora es un
   solo paso. También se cerró un hueco parecido al cerrar la tanda, que podía
   borrar una foto sin haberla leído.
-- **Un texto que llega mientras se arma el título se queda sin atender** (visto
-  el 2026-12-29, reproducido). El bloque ya se cerró y el modelo está sacando el
-  título; el texto nuevo entra al buffer, pero no arranca otro vigilante porque
-  el candado del anterior sigue puesto, y al soltarlo nadie revisa. Si no se
-  reinicia el bot, se borra solo a los segundos (queda en `raw_messages`) y el
-  trabajador no se entera. `services/media/batch.py` ya hace lo correcto: al
-  terminar, si quedó algo, arranca otro vigilante. Falta lo mismo en
-  `services/buffer/message_buffer.py`, y leer y borrar el bloque en un solo paso.
+- ~~**Un texto que llega mientras se arma el título se queda sin atender**~~
+  **Resuelto el 2026-12-29.** El texto nuevo encontraba puesto el candado del
+  bloque que se estaba cerrando, nadie lo esperaba y Redis lo borraba al vencer.
+  Ahora, al soltar el candado, `services/buffer/message_buffer.py` revisa si quedó
+  algo y arranca otro vigilante: el texto espera a que termine la conversación en
+  curso y abre la suya. El bloque también se lee y se borra en un solo paso.
 
 ## Ideas anotadas (no aprobadas)
 
