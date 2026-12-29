@@ -5,6 +5,7 @@ cada archivo es su propio borrador. Si nadie contesta, el borrador se crea igual
 """
 
 import asyncio
+import json
 import uuid
 from unittest.mock import ANY, AsyncMock
 
@@ -247,6 +248,61 @@ async def test_una_foto_que_tarda_en_leerse_entra_a_la_misma_tanda(redis_client,
     await wait_for(lambda: meta.send_text.await_count == 1, message="no preguntó")
     assert _texts(meta) == ["Recibí 2 comprobantes. ¿De qué cliente son? Escribe el nombre."]
     assert await redis_client.exists("bot:pending:media_batch:16315551311") == 0
+
+
+class _OtherPhotoBeforeDelete:
+    """Un Redis en el que otra foto alcanza a entrar justo antes de cada `DELETE`
+    suelto: vuelve segura una carrera que en la vida real dura milisegundos."""
+
+    def __init__(self, redis, arrive):
+        self._redis = redis
+        self._arrive = arrive
+        self.arrived = False
+
+    def __getattr__(self, name):
+        return getattr(self._redis, name)
+
+    async def arrive(self):
+        if not self.arrived:
+            self.arrived = True
+            await self._arrive()
+
+    async def delete(self, *keys):
+        await self.arrive()
+        return await self._redis.delete(*keys)
+
+
+async def test_terminar_una_foto_no_borra_la_marca_de_otra_que_entra(redis_client):
+    phone = "16315551313"
+    redis = _OtherPhotoBeforeDelete(
+        redis_client, lambda: media_batch.mark_pending(redis_client, phone)
+    )
+    await media_batch.mark_pending(redis_client, phone)
+
+    await media_batch.unmark_pending(redis, phone)
+    await redis.arrive()
+
+    assert await media_batch.has_pending(redis_client, phone)
+    await media_batch.unmark_pending(redis_client, phone)
+    assert await redis_client.exists(f"bot:pending:media_batch:{phone}") == 0
+
+
+async def test_una_foto_que_entra_al_cerrar_la_tanda_no_se_pierde(redis_client):
+    phone = "16315551314"
+    first, second = _item(1), _item(2)
+    redis = _OtherPhotoBeforeDelete(
+        redis_client, lambda: media_batch.push_item(redis_client, phone, second, 1)
+    )
+    closed: list[dict] = []
+
+    async def on_close(phone, items):
+        closed.extend(items)
+
+    await redis_client.rpush(f"bot:media_batch:{phone}", json.dumps(first))
+    await media_batch.spawn_watcher_if_needed(redis, phone, 0, on_close, AsyncMock(return_value=False))
+
+    await wait_for(lambda: len(closed) == 2, message="se perdió una foto")
+    assert closed == [first, second]
 
 
 async def test_si_la_subida_falla_no_deja_la_tanda_esperando(redis_client):
