@@ -123,10 +123,13 @@ async def mark_pending(redis: Redis, phone: str) -> None:
     await redis.expire(key, PENDING_TTL_SECONDS)
 
 
+# En un solo paso: con `DECR` y luego `DEL`, otro archivo que se marcara en medio
+# perdía su marca, y la tanda cerraba sin esperarlo.
+_UNMARK_PENDING = "if redis.call('DECR', KEYS[1]) <= 0 then redis.call('DEL', KEYS[1]) end"
+
+
 async def unmark_pending(redis: Redis, phone: str) -> None:
-    key = media_batch_pending_key(phone)
-    if await redis.decr(key) <= 0:
-        await redis.delete(key)
+    await redis.eval(_UNMARK_PENDING, 1, media_batch_pending_key(phone))
 
 
 async def has_pending(redis: Redis, phone: str) -> bool:
@@ -168,8 +171,12 @@ async def _watch(
                 continue
             break
 
-        raw = await redis.lrange(key, 0, -1)
-        await redis.delete(key, marker)
+        # Leer y borrar en la misma operación: un archivo que entrara en medio se
+        # borraría sin haberse leído.
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.lrange(key, 0, -1)
+            pipe.delete(key, marker)
+            raw, _ = await pipe.execute()
         items = [_parse(entry) for entry in raw]
         items = [item for item in items if item is not None]
         batch, rest = items[:BATCH_MAX], items[BATCH_MAX:]

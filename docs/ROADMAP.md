@@ -108,7 +108,7 @@ Las órdenes del plan están hechas. Lo que queda:
    psycopg2, Alembic), pruebas con `httpx`, `redis` y `anthropic`. Leer los
    cambios de cada una antes de fusionar; el CI no sale a la red, así que después
    de `httpx`, `redis` o `anthropic` conviene la prueba de humo.
-2. **La prueba intermitente** de «Hallazgos abiertos».
+2. **El texto que llega mientras se arma el título** de «Hallazgos abiertos».
 
 ## Hallazgos abiertos
 
@@ -120,11 +120,20 @@ arreglo si ya está claro.
   decisión #22 y plan (B10) al día. Falta verlo con el check real, junto con
   darlo de alta.
 
-- **Prueba intermitente:** `test_una_foto_que_tarda_en_leerse_entra_a_la_misma_tanda`
-  (`tests/test_intake_conversation.py`) falla más o menos una de cada tres o
-  cuatro corridas, también antes de M6 (visto el 2026-12-17): de vez en cuando la
-  tanda pregunta sin esperar a la foto lenta. Hay que ver si es la prueba
-  (tiempos apretados) o una carrera real en `services/media/batch.py`.
+- ~~**Prueba intermitente** de la foto que tarda en leerse~~ **Resuelta el
+  2026-12-29: era una carrera real** en `services/media/batch.py`. Al terminar una
+  foto, el contador de pendientes se restaba y se borraba en dos pasos; otra que
+  entrara en medio perdía su marca y la tanda cerraba sin esperarla. Ahora es un
+  solo paso. También se cerró un hueco parecido al cerrar la tanda, que podía
+  borrar una foto sin haberla leído.
+- **Un texto que llega mientras se arma el título se queda sin atender** (visto
+  el 2026-12-29, reproducido). El bloque ya se cerró y el modelo está sacando el
+  título; el texto nuevo entra al buffer, pero no arranca otro vigilante porque
+  el candado del anterior sigue puesto, y al soltarlo nadie revisa. Si no se
+  reinicia el bot, se borra solo a los segundos (queda en `raw_messages`) y el
+  trabajador no se entera. `services/media/batch.py` ya hace lo correcto: al
+  terminar, si quedó algo, arranca otro vigilante. Falta lo mismo en
+  `services/buffer/message_buffer.py`, y leer y borrar el bloque en un solo paso.
 
 ## Ideas anotadas (no aprobadas)
 
