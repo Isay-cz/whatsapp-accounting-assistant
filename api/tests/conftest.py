@@ -31,6 +31,7 @@ os.environ.setdefault("TICKET_SYSTEM_BASE_URL", "http://ticket-system.test")
 # estáticos de tests/fixtures/webhook_payloads/.
 WORKER_PHONE = "16315551181"
 
+import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine  # noqa: E402
@@ -39,6 +40,14 @@ from config import get_settings  # noqa: E402
 from database import get_db  # noqa: E402
 from main import app  # noqa: E402
 from models.orm import Worker  # noqa: E402
+
+
+def pytest_collection_modifyitems(items):
+    """Una respuesta simulada sirve para todas las peticiones que le toquen: una
+    conversación manda varios mensajes a la misma ruta de Meta. Era lo normal en
+    `pytest-httpx` hasta la 0.30; desde la 0.32 hay que pedirlo."""
+    for item in items:
+        item.add_marker(pytest.mark.httpx_mock(can_send_already_matched_responses=True))
 
 
 def _async_database_url() -> str:
