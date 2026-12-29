@@ -26,11 +26,13 @@ from models import orm             # noqa: F401 — necesario para que alembic v
 config = context.config
 
 # Inyectar DATABASE_URL desde el entorno (resuelve el error InterpolationMissing)
-# Alembic necesita un driver sincrónico: reemplazar asyncpg → psycopg2
+# Alembic necesita un driver sincrónico: reemplazar asyncpg → psycopg2, por su
+# nombre, porque desde SQLAlchemy 2.1 `postgresql://` a secas es psycopg 3.
 _db_url = os.environ.get("DATABASE_URL", "")
 _sync_url = (
     _db_url
     .replace("postgresql+asyncpg://", "postgresql://")
+    .replace("postgresql://", "postgresql+psycopg2://")
     .replace("postgresql+aiosqlite://", "sqlite:///")
 )
 config.set_main_option("sqlalchemy.url", _sync_url)
