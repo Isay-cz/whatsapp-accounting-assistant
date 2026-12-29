@@ -9,7 +9,7 @@ el estado. El detalle de cada orden (`B*`, `M*`) está en
 `docs/PLAN-AUDITORIA-2026-11.md`; lo del sistema de tickets, en el ROADMAP de
 cgho-ops.
 
-Última revisión: 2026-12-17 (B13 hecha y vista en el servidor; M5 y M6 probadas con el teléfono, la ventana de la tanda en 5 s y `bandeja` fusionada a `main`).
+Última revisión: 2026-12-29 (B12 hecha). La anterior, 2026-12-17 (B13 hecha y vista en el servidor; M5 y M6 probadas con el teléfono, la ventana de la tanda en 5 s y `bandeja` fusionada a `main`).
 
 - [Hecho](#hecho)
 - [Por cerrar](#por-cerrar)
@@ -46,6 +46,7 @@ cgho-ops.
 | B10 | Canal de alertas de Meta (healthchecks.io) | 2026-11-16 |
 | B11 | Documentación al día | 2026-11-12 |
 | B13 | Imagen sin root: el proceso corre como `app` (uid 10001) y `api/tests/` no viaja en la imagen | 2026-12-16 |
+| B12 | Foto del contrato `/internal` (copia de la O8 de cgho-ops) y Dependabot por familias | 2026-12-29 |
 
 ### Hecho en la rama `bandeja`, sin unir a `main`
 
@@ -99,11 +100,15 @@ Lo hace una persona, con el servidor o con el teléfono; no el código.
 
 ## Siguiente
 
-En el orden sugerido del plan:
+Las órdenes del plan están hechas. Lo que queda:
 
-1. **B12 — Dependabot y foto del contrato.** Espera la O8 de cgho-ops (la foto
-   de `/internal` en su CI). La O8 ya se puede hacer: la `bandeja` de cgho-ops
-   está en `main` desde el 2026-12-17.
+1. **Subir las dependencias, una familia por sesión.** Casi todo
+   `api/requirements*.txt` es de 2024 y Dependabot abre un PR por familia: web
+   (FastAPI, uvicorn, pydantic-settings), base de datos (SQLAlchemy, asyncpg,
+   psycopg2, Alembic), pruebas con `httpx`, `redis` y `anthropic`. Leer los
+   cambios de cada una antes de fusionar; el CI no sale a la red, así que después
+   de `httpx`, `redis` o `anthropic` conviene la prueba de humo.
+2. **La prueba intermitente** de «Hallazgos abiertos».
 
 ## Hallazgos abiertos
 
@@ -138,4 +143,3 @@ con lo no bloqueado. Vienen de `CLAUDE.md` («Pendientes que bloquean») y del p
 | Verificación de Meta Business Manager (requiere sitio web activo) | Dominio `cghocontadores.mx` | Alta del número definitivo de Cloud API. Las pruebas con teléfono ya no esperan esto |
 | Decidir si se usa Cloudflare Tunnel (#17, en revisión) | Diagnóstico del servidor de producción | Nada hoy; si se adopta, DNS de `cghocontadores.mx` en Cloudflare |
 | La llave de Anthropic y el aviso de privacidad | Dueño | Encender M4 (en `bandeja`) |
-| La O8 de cgho-ops | cgho-ops, después de unir su `bandeja` | B12 |

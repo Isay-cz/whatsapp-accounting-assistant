@@ -1,0 +1,62 @@
+# Dependabot: revisa las dependencias una vez por semana y abre PRs. No fusiona
+# nada: cada PR pasa por el CI y lo fusiona una persona. Orden B12 de
+# docs/PLAN-AUDITORIA-2026-11.md; la del sistema de tickets es su O7.
+#
+# `api/requirements*.txt` fija versiones exactas de 2024, así que casi todo sube
+# de golpe. Se agrupa por familias y no por «menores»: lo que se rompe junto llega
+# junto, y se revisa una familia a la vez.
+version: 2
+
+updates:
+  - package-ecosystem: pip
+    directory: /api
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:00"
+      timezone: America/Mexico_City
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      web:
+        patterns: ["fastapi", "uvicorn", "pydantic-settings"]
+      base-de-datos:
+        patterns: ["sqlalchemy", "asyncpg", "psycopg2-binary", "alembic"]
+      # `httpx` va con las pruebas porque `pytest-httpx` fija su versión, y las
+      # herramientas de pytest entre ellas porque cada una fija la de pytest:
+      # por separado no se pueden instalar.
+      pruebas-y-httpx:
+        patterns: ["httpx", "pytest", "pytest-*", "jsonschema"]
+      # `redis` y `anthropic` llegan cada uno en su PR.
+
+  - package-ecosystem: docker
+    directory: /api
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:00"
+      timezone: America/Mexico_City
+    commit-message:
+      prefix: build
+      include: scope
+    ignore:
+      # La versión de Python se sube a mano, junto con la del CI
+      # (build-and-push.yml): un PR que solo cambie la imagen las deja distintas.
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:00"
+      timezone: America/Mexico_City
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]
