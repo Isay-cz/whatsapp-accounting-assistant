@@ -110,14 +110,10 @@ En el orden sugerido del plan:
 Lo que encuentre una revisión y no sea una orden del plan se anota aquí, con su
 arreglo si ya está claro.
 
-- **Que toda alerta de Meta notifique** (plan, B10, «Queda por decidir»;
-  aprobado por Isai el 2026-12-15 para que lo tome una corrida nocturna). Hoy,
-  tras la primera alerta el check de healthchecks.io se queda en rojo y la
-  siguiente no notifica hasta regresarlo a verde a mano. **Arreglo:** en
-  `services/alerts/`, mandar un ping de éxito a `<ALERTS_HEALTHCHECK_URL>` justo
-  antes de cada `/fail`, sin que `notify` deje de ser «nunca lanza, en segundo
-  plano»; con su prueba. Cambia la decisión #22 de `CLAUDE.md` (su «Consecuencia
-  operativa»), que se actualiza en el mismo commit, igual que el plan.
+- ~~**Que toda alerta de Meta notifique**~~ **Hecho el 2026-12-18** (rama
+  `claude/nocturna-2026-12-18-alertas`): ping de éxito antes de cada `/fail`,
+  decisión #22 y plan (B10) al día. Falta verlo con el check real, junto con
+  darlo de alta.
 
 - **Prueba intermitente:** `test_una_foto_que_tarda_en_leerse_entra_a_la_misma_tanda`
   (`tests/test_intake_conversation.py`) falla más o menos una de cada tres o

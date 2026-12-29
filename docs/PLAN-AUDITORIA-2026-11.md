@@ -468,13 +468,15 @@ Meta), y el mensaje de error no lleva la URL del check.
 propio, con el periodo y la gracia al máximo (no recibe pings periódicos, solo
 fallas), y poner su URL en `ALERTS_HEALTHCHECK_URL` del `.env` del servidor.
 
-**Queda por decidir.** healthchecks.io solo notifica cuando un check pasa de
-verde a rojo: tras la primera alerta el check se queda en rojo, y una segunda
-(otro aviso de Meta antes de que alguien lo regrese a verde) queda en su
-registro pero **no notifica**. Hoy la salida es regresarlo a verde a mano
-después de atender cada alerta. La alternativa es que el bot mande un ping de
-éxito antes de cada `/fail`, para que toda alerta notifique; no se hizo porque
-cambia lo aprobado.
+**Decidido el 2026-12-15 y hecho el 2026-12-18.** healthchecks.io solo
+notifica cuando un check pasa de verde a rojo: tras la primera alerta el check
+se quedaba en rojo, y una segunda no notificaba hasta regresarlo a verde a mano.
+Isai aprobó la alternativa: el bot manda un ping de éxito a la URL del check
+antes de cada `/fail` (`services/alerts/notifier.py`), así que toda alerta
+notifica; si el ping de éxito falla, el `/fail` sale igual. Al dar de alta el
+check, apagar en sus canales el aviso de subida («up»): cada alerta después de
+la primera pasa un instante por verde. Falta verlo con el check real: dos
+alertas seguidas tienen que llegar las dos.
 
 ### B11 — Documentación al día 🟢 — hecha el 2026-11-12
 
