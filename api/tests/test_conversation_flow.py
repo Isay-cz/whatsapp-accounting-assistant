@@ -796,6 +796,43 @@ async def test_bloque_que_cierra_con_una_sesion_en_curso_espera_y_no_la_pisa(
     assert SESSION_REPLACED_TEXT not in [c.args[1] for c in meta.send_text.await_args_list]
 
 
+async def test_un_texto_que_llega_mientras_se_arma_el_titulo_abre_su_ticket(
+    redis_client, monkeypatch
+):
+    """El caso real: el segundo mensaje llega cuando el modelo está sacando el
+    título del primero. Espera a que termine esa conversación y abre la suya."""
+    monkeypatch.setattr(message_buffer, "HOLD_SECONDS", 0.3)
+    worker = make_worker()
+    flow, llm, meta, ticket_system, recorder = make_retry_flow(
+        redis_client, worker, window=60, priority_response_timeout_seconds=30
+    )
+    phone = "16315551234"
+
+    async def extract_title(messages):
+        if messages == ["primero"]:
+            await flow.handle_incoming_message(phone, "segundo", wamid="wamid.2")
+        return ExtractionResult(title="Título", source="llm")
+
+    llm.extract_title.side_effect = extract_title
+    await flow.handle_incoming_message(phone, "primero", wamid="wamid.1")
+
+    async def step():
+        return (await session_module.get_session(redis_client, phone) or {}).get("step")
+
+    for _ in range(60):  # vence la pregunta de cliente y pasa a la prioridad
+        if await step() == "awaiting_priority":
+            break
+        await asyncio.sleep(0.1)
+    await flow.handle_interactive_reply(phone, "alta")
+    meta.send_text.assert_awaited_with(phone, "Ticket #482 creado")
+
+    await wait_for(lambda: llm.extract_title.await_count == 2, message="el segundo texto se perdió")
+    llm.extract_title.assert_awaited_with(["segundo"])
+    state = await session_module.get_session(redis_client, phone)
+    assert state["messages"] == ["segundo"]
+    assert state["wamids"] == ["wamid.2"]
+
+
 async def test_sesion_que_no_termina_se_reemplaza_y_queda_en_la_bitacora(redis_client):
     """Agotada la espera del buffer, el bloque nuevo reemplaza la sesión: la
     anterior se registra como fallida y se avisa al trabajador."""

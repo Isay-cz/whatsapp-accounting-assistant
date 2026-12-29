@@ -3,6 +3,8 @@ import asyncio
 from models.schemas import BufferedMessage
 from services.buffer import message_buffer
 
+from .conftest import wait_for
+
 
 def bodies(messages: list[BufferedMessage]) -> list[str]:
     return [m.body for m in messages]
@@ -139,3 +141,52 @@ async def test_la_espera_del_bloque_tiene_tope(redis_client, monkeypatch):
     await asyncio.sleep(1.8)
     assert closed == [["nuevo"]]
     assert len(asked) == 3
+
+
+async def test_un_mensaje_que_llega_mientras_se_cierra_el_bloque_se_atiende(redis_client):
+    """`on_close` tarda lo que el modelo en armar el título. Un mensaje que
+    llegaba en ese rato encontraba el candado puesto, nadie lo esperaba y Redis
+    lo borraba al vencer."""
+    closed = []
+    phone = "16315551190"
+
+    async def on_close(phone, messages):
+        closed.append(bodies(messages))
+        if len(closed) == 1:
+            await message_buffer.push_message(redis_client, phone, "dos", ttl_seconds=1)
+            await message_buffer.spawn_watcher_if_needed(redis_client, phone, 1, on_close)
+
+    await message_buffer.push_message(redis_client, phone, "uno", ttl_seconds=1)
+    await message_buffer.spawn_watcher_if_needed(redis_client, phone, 1, on_close)
+
+    await wait_for(lambda: len(closed) == 2, message="el segundo mensaje no se atendió")
+    assert closed == [["uno"], ["dos"]]
+    assert await redis_client.exists(f"bot:buffer:{phone}") == 0
+
+
+async def test_un_mensaje_que_entra_justo_al_leer_el_bloque_no_se_pierde(redis_client):
+    closed = []
+    phone = "16315551191"
+
+    class OtherMessageBeforeDelete:
+        """Fuerza la carrera: otro mensaje entra justo antes del primer `DELETE`."""
+
+        arrived = False
+
+        def __getattr__(self, name):
+            return getattr(redis_client, name)
+
+        async def delete(self, *keys):
+            if not self.arrived:
+                self.arrived = True
+                await message_buffer.push_message(redis_client, phone, "dos", ttl_seconds=1)
+            return await redis_client.delete(*keys)
+
+    async def on_close(phone, messages):
+        closed.extend(bodies(messages))
+
+    await message_buffer.push_message(redis_client, phone, "uno", ttl_seconds=1)
+    await message_buffer.spawn_watcher_if_needed(OtherMessageBeforeDelete(), phone, 1, on_close)
+
+    await wait_for(lambda: len(closed) == 2, message="se perdió un mensaje")
+    assert closed == ["uno", "dos"]

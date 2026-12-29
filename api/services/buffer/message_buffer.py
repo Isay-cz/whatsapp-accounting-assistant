@@ -109,14 +109,23 @@ async def _watch(
                 continue
             break
 
-        entries = await redis.lrange(key, 0, -1)
-        await redis.delete(key, marker)
+        # Leer y borrar en la misma operación: un mensaje que entrara en medio se
+        # borraría sin haberse leído.
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.lrange(key, 0, -1)
+            pipe.delete(key, marker)
+            entries, _ = await pipe.execute()
         if entries:
             await on_close(phone, [_parse_entry(entry) for entry in entries])
     except Exception:
         logger.exception("Watcher de buffer falló para %s", phone)
     finally:
         await redis.delete(buffer_lock_key(phone))
+        # `on_close` tarda (el modelo arma el título) y un mensaje que llegó
+        # mientras tanto encontró el candado puesto: nadie lo está esperando.
+        # `expire` dice si quedó algo y de paso le renueva el tiempo guardado.
+        if await redis.expire(key, ttl_seconds + _STORAGE_SAFETY_MARGIN_SECONDS):
+            await spawn_watcher_if_needed(redis, phone, ttl_seconds, on_close, hold)
 
 
 async def recover_watchers(
