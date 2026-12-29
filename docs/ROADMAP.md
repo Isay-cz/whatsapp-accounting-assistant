@@ -102,8 +102,8 @@ Lo hace una persona, con el servidor o con el teléfono; no el código.
 En el orden sugerido del plan:
 
 1. **B12 — Dependabot y foto del contrato.** Espera la O8 de cgho-ops (la foto
-   de `/internal` en su CI), que a su vez espera a que su `bandeja` se una a
-   `main`.
+   de `/internal` en su CI). La O8 ya se puede hacer: la `bandeja` de cgho-ops
+   está en `main` desde el 2026-12-17.
 
 ## Hallazgos abiertos
 
